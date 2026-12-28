@@ -1,0 +1,8 @@
+MiniMax H3 is licensed under the MiniMax H3 Community License Agreement, Copyright © 2026 MiniMax. All Rights Reserved.
+
+This repository holds the ComfyUI nodes and app. It holds no MiniMax H3 weights. One file was made with MiniMax H3's
+text encoder, and the MiniMax H3 licence (licenses/LICENSE_MiniMax-H3.txt) applies to it:
+  cond_cache/h3_cond_02e8e740796e7871.pt   the encoded caption, so that the text encoder itself is not needed
+
+The H3Depth LoRAs and depth heads are modified works (Model Derivatives) made from MiniMax H3. They are published at
+https://huggingface.co/Rowan3D/H3Depth under the same licence, and are not official MiniMax files.

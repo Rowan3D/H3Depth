@@ -1,0 +1,130 @@
+{
+ "id": "4833d1e0-6b0e-4a3c-9a57-1225d1000001",
+ "revision": 0,
+ "last_node_id": 2,
+ "last_link_id": 0,
+ "nodes": [
+  {
+   "id": 1,
+   "type": "H3DepthApp",
+   "pos": [
+    40,
+    40
+   ],
+   "size": [
+    460,
+    1100
+   ],
+   "flags": {},
+   "order": 0,
+   "mode": 0,
+   "inputs": [],
+   "outputs": [],
+   "title": "H3Depth",
+   "properties": {
+    "Node name for S&R": "H3DepthApp"
+   },
+   "widgets_values": [
+    "",
+    "0:00",
+    "end",
+    1024,
+    124,
+    "auto",
+    false,
+    true,
+    true,
+    false,
+    false,
+    "inpainted",
+    "cross-eyed",
+    3.0,
+    0.5,
+    "ComfyUI output",
+    "H3_depth",
+    "",
+    "source",
+    true,
+    false,
+    false,
+    "7 latents (22 frames)",
+    5,
+    1.0,
+    42,
+    1.0,
+    2,
+    1,
+    0,
+    1024,
+    16,
+    "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+    "minimax_h3_depth_d10_step40000.safetensors",
+    "minimax_h3_video_vae_fp16.safetensors",
+    "h3_depth_head_c_d10.safetensors",
+    "Rowan_High-Depth_Inpaint_v1-Medium.pth",
+    0,
+    0,
+    true,
+    1.0,
+    8.0,
+    true,
+    "follow",
+    "medium",
+    false,
+    false,
+    false,
+    false,
+    true
+   ]
+  },
+  {
+   "id": 2,
+   "type": "MarkdownNote",
+   "pos": [
+    540,
+    40
+   ],
+   "size": [
+    380,
+    420
+   ],
+   "flags": {},
+   "order": 1,
+   "mode": 0,
+   "inputs": [],
+   "outputs": [],
+   "title": "How to use",
+   "properties": {
+    "Node name for S&R": "MarkdownNote"
+   },
+   "widgets_values": [
+    "## H3Depth\n\nDepth and 3D video from one video or a whole folder.\n\n1. **Drop** videos or a folder on the page, or press Browse.\n2. Drag the ends of the timeline to use only a part of a video.\n3. Set the resolution and what to save, then press **Run**. The Progress tab shows how far it is. The videos are done one after another, each saved as soon as it is ready.\n\nResults go to ComfyUI's output folder, next to each video, or to a folder you pick. Nothing is ever overwritten.\n\n**Out of memory?** Lower the resolution, or \"Frames at once\" under Long videos.\n\nApp / graph view: use the switch in ComfyUI's top bar. The separate nodes (H3 Load Video, H3 Video Depth, H3 Save\nDepth, H3 Save 3D) are still there for graphs of your own."
+   ]
+  }
+ ],
+ "links": [],
+ "groups": [],
+ "config": {},
+ "version": 0.4,
+ "extra": {
+  "ds": {
+   "scale": 0.8,
+   "offset": [
+    60,
+    40
+   ]
+  },
+  "linearMode": true,
+  "linearData": {
+   "inputs": [
+    [
+     "1",
+     "panel"
+    ]
+   ],
+   "outputs": [
+    "1"
+   ]
+  }
+ }
+}
