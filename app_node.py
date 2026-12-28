@@ -17,7 +17,7 @@ import uuid
 import comfy.model_management as mm
 import folder_paths
 
-from . import export3d, video_io
+from . import export3d, safety, video_io
 from .auto3d import CLIP_FILE, MODES, SOD_FILE, STABILITY, model_path
 from .long_video import processing_size
 from .nodes_video import (CACHED_CAPTION, RELEASE_HEADS, RELEASE_LORAS, VIDEO_EXT, H3DepthModelLoader, H3LoadVideo,
@@ -57,12 +57,14 @@ def expand(source: str) -> list[tuple]:
         p = p.strip().strip('"').strip()
         if not p:
             continue
-        p = os.path.abspath(p) if os.path.isabs(p) else folder_paths.get_annotated_filepath(p)
+        p = safety.any_path(p)
         if os.path.isdir(p):
             files = folder_videos(p)
             if not files:
                 raise ValueError(f"No videos in {p}")
         elif os.path.isfile(p):
+            if not p.lower().endswith(VIDEO_EXT):
+                raise ValueError(f"Not a video: {os.path.basename(p)}")
             files = [p]
         else:
             raise FileNotFoundError(f"Not found: {p}")
@@ -81,7 +83,7 @@ def out_dir(video: str, save_to: str, output_folder: str, custom_folder: str) ->
         d = custom_folder.strip().strip('"').strip()
         if not os.path.isabs(d):
             raise ValueError("Pick a folder to save in, such as D:\\Depth")
-        return os.path.normpath(d)
+        return safety.local_path(d)
     root = os.path.abspath(folder_paths.get_output_directory())
     d = os.path.abspath(os.path.join(root, output_folder.strip().strip("/\\") or "H3_depth"))
     if os.path.splitdrive(root)[0].lower() != os.path.splitdrive(d)[0].lower() or os.path.commonpath([root, d]) != root:

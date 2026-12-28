@@ -28,7 +28,7 @@ import torch
 import comfy.utils
 import folder_paths
 
-from . import export3d, long_video, video_io
+from . import export3d, long_video, safety, video_io
 from .fast_decoder import load_vae, why_not
 
 LOG = logging.getLogger("h3_depth")
@@ -49,7 +49,9 @@ def _inpaint_choices():
 
 
 def _inpaint_path(name):
-    if os.path.isabs(name) and os.path.isfile(name):
+    if name not in _inpaint_choices():                                  # only the models listed: no paths from a workflow
+        raise FileNotFoundError(f"inpaint model '{name}' not found: put it in models/rowan_inpaint")
+    if name == _RESEARCH_INPAINT:
         return name
     p = folder_paths.get_full_path("rowan_inpaint", name)
     if p is None:
@@ -341,8 +343,8 @@ class H3LoadVideo:
     @staticmethod
     def _path(video, path_override=""):
         if path_override and path_override.strip():
-            return path_override.strip().strip('"')
-        return folder_paths.get_annotated_filepath(video)
+            return safety.local_path(path_override)
+        return safety.comfy_file(video)
 
     @staticmethod
     def _timecode(t, is_end=False):
@@ -386,10 +388,10 @@ class H3LoadVideo:
 
     @classmethod
     def VALIDATE_INPUTS(cls, video, start_time="0:00", end_time="end", path_override="", **kw):
-        p = cls._path(video, path_override)
-        if not os.path.isfile(p):
-            return f"video not found: {p}"
         try:
+            p = cls._path(video, path_override)
+            if not p.lower().endswith(VIDEO_EXT) or not os.path.isfile(p):
+                return f"video not found: {p}"
             cls._range(start_time, end_time)
         except ValueError as e:
             return str(e)

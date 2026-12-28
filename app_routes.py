@@ -1,5 +1,5 @@
 """Web routes for the H3Depth panel (web/h3depth.js). They read file names on this computer, so they only answer a
-browser running on the same computer (loopback).
+browser running on the same computer, and only to ComfyUI's own page there (safety.own_browser).
 
   POST /h3depth/resolve   {paths}                 videos of the given files / folders, with size and length
   GET  /h3depth/browse    ?path=                  sub-folders and videos of one folder, for the file browser
@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import ipaddress
 import logging
 import os
 import re
@@ -37,8 +36,8 @@ from aiohttp import web
 import folder_paths
 from server import PromptServer
 
-from . import video_io
-from .app_node import _view_item, folder_videos, is_video, natural, out_dir
+from . import safety, video_io
+from .app_node import OWN_OUTPUT, _view_item, folder_videos, is_video, natural, out_dir
 
 LOG = logging.getLogger("h3_depth")
 routes = PromptServer.instance.routes
@@ -49,11 +48,7 @@ _SEM = asyncio.Semaphore(3)
 
 def _local(fn):
     async def wrap(request):
-        try:
-            ok = ipaddress.ip_address((request.remote or "").split("%")[0]).is_loopback
-        except ValueError:
-            ok = False
-        if not ok:
+        if not safety.own_browser(request):
             return web.json_response({"error": "Browsing files only works on the computer ComfyUI runs on."}, status=403)
         try:
             return await fn(request)
@@ -99,10 +94,8 @@ async def resolve(request):
         p = str(p).strip().strip('"')
         if not p:
             continue
-        if not os.path.isabs(p):
-            p = folder_paths.get_annotated_filepath(p)
-        p = os.path.normpath(p)
         try:
+            p = safety.any_path(p)
             if os.path.isdir(p):
                 got = await asyncio.to_thread(folder_videos, p)
                 if not got:
@@ -117,6 +110,9 @@ async def resolve(request):
         except OSError as e:
             got = []
             errors.append(f"{p}: {e.strerror}")
+        except ValueError as e:
+            got = []
+            errors.append(str(e))
         for f in got:
             k = os.path.normcase(f)
             if k not in seen:
@@ -154,7 +150,7 @@ def _browse(path):
         places += [{"name": f"{d}: drive", "path": f"{d}:\\"} for d in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" if os.path.exists(f"{d}:\\")]
     else:
         places.append({"name": "/", "path": "/"})
-    path = os.path.abspath(path.strip().strip('"')) if path.strip() else places[0]["path"]
+    path = safety.local_path(path) if path.strip() else places[0]["path"]
     if os.path.isfile(path):
         path = os.path.dirname(path)
     folders, videos = [], []
@@ -191,9 +187,16 @@ def _explorer_folders():
     try:
         r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], capture_output=True, timeout=6,
                            creationflags=video_io.NO_WINDOW)
-        return [p for p in (x.strip() for x in r.stdout.decode("utf-8", "replace").splitlines()) if p and os.path.isdir(p)]
+        return [p for p in (x.strip() for x in r.stdout.decode("utf-8", "replace").splitlines()) if p and not p.startswith("\\\\") and os.path.isdir(p)]
     except Exception:  # noqa: BLE001 - the other places are still searched
         return []
+
+
+def _parts(name):
+    parts = str(name).split("/")
+    if any(x in ("", ".", "..") or any(c in x for c in "\\:") for x in parts):
+        raise TypeError(name)
+    return parts
 
 
 def _same(path, item):
@@ -203,7 +206,7 @@ def _same(path, item):
             kids = item.get("children") or []
             return os.path.isdir(path) and bool(kids) and all(
                 os.path.isfile(q) and os.path.getsize(q) == k["size"] for k in kids[:8]
-                for q in [os.path.join(path, *str(k["name"]).split("/"))])
+                for q in [os.path.join(path, *_parts(k["name"]))])
         st = os.stat(path)
         return os.path.isfile(path) and st.st_size == item["size"] and abs(st.st_mtime * 1000 - item["mtime"]) < 2500
     except (OSError, KeyError, TypeError):
@@ -213,7 +216,7 @@ def _same(path, item):
 def _locate(items, recent, explorer=None, known=None, budget=4.0):
     found = {}
     near = [p for p in (explorer if explorer is not None else _explorer_folders())] + \
-           [p for p in recent if isinstance(p, str) and os.path.isdir(p)]
+           [p for p in recent if isinstance(p, str) and not p.replace("/", "\\").startswith("\\\\") and os.path.isdir(p)]
     known = known if known is not None else [p for _, p in _known()] + [os.path.abspath(folder_paths.get_input_directory())]
 
     def check(d, last=False):
@@ -260,7 +263,7 @@ async def locate(request):
 @_local
 async def upload(request):
     name = os.path.basename(request.query["name"].replace("\\", "/"))
-    if not is_video(name):
+    if not is_video(name) or re.search(r'[<>:"|?*\x00-\x1f]', name):
         raise ValueError(f"not a video: {name}")
     d = os.path.join(folder_paths.get_input_directory(), "h3_depth")
     os.makedirs(d, exist_ok=True)
@@ -317,18 +320,22 @@ def _saved(folders, budget=4.0, most=2000):
     return items[:most], bool(level) or len(items) > most
 
 
+_LISTED: set = set()                                                    # folders the Saved tab has shown
+
+
 @routes.post("/h3depth/saved")
 @_local
 async def saved(request):
     b = await request.json()
     if b.get("folder"):
-        folders = [os.path.abspath(str(b["folder"]).strip().strip('"'))]
+        folders = [safety.local_path(b["folder"])]
         if not os.path.isdir(folders[0]):
             raise ValueError(f"Folder not found: {folders[0]}")
     elif b["save_to"] == "next to the video":
-        folders = [str(p) for p in b.get("videos", [])][:50]
+        folders = [safety.local_path(p) for p in b.get("videos", [])[:50]]
     else:
         folders = [out_dir("", b["save_to"], b["output_folder"], b["custom_folder"])]
+    _LISTED.update(os.path.normcase(d) for d in folders)
     items, more = await asyncio.to_thread(_saved, folders)
     return web.json_response({"folders": folders, "items": items, "more": more})
 
@@ -336,7 +343,7 @@ async def saved(request):
 def _thumb(p, t=None, eye=False):
     def make():
         for at in (["1"] if t is None else [f"{t:.2f}"]) + ["0"]:
-            r = subprocess.run([video_io.ffmpeg(), "-v", "error", "-nostdin", "-ss", at, "-i", p, "-frames:v", "1", "-vf",
+            r = subprocess.run([video_io.ffmpeg(), "-v", "error", "-nostdin", "-ss", at, *safety.FILES_ONLY, "-i", p, "-frames:v", "1", "-vf",
                                 "crop=iw/2:ih:0:0,scale=320:-2" if eye else "scale=192:-2", "-q:v", "5", "-f", "mjpeg", "-"], capture_output=True, timeout=20,
                                creationflags=video_io.NO_WINDOW)
             if r.stdout:
@@ -348,7 +355,7 @@ def _thumb(p, t=None, eye=False):
 @routes.get("/h3depth/thumb")
 @_local
 async def thumb(request):
-    p = os.path.abspath(request.query["path"])
+    p = safety.local_path(request.query["path"])
     if not p.lower().endswith(folder_ext()) or not os.path.isfile(p):
         return web.Response(status=404)
     t = max(0.0, float(request.query["t"])) if "t" in request.query else None
@@ -359,7 +366,7 @@ async def thumb(request):
 
 
 def _video(path):
-    p = os.path.abspath(path)
+    p = safety.local_path(path)
     if not p.lower().endswith(folder_ext()) or not os.path.isfile(p):
         raise ValueError(f"Not found: {p}")
     return p
@@ -371,7 +378,8 @@ async def video(request):
     p = _video(request.query["path"])
     kind = {".mov": "video/mp4", ".m4v": "video/mp4", ".mp4": "video/mp4", ".webm": "video/webm",
             ".mkv": "video/webm"}.get(os.path.splitext(p)[1].lower(), "application/octet-stream")
-    return web.FileResponse(p, headers={"Content-Type": kind, "Cache-Control": "no-cache"})     # answers range requests
+    return web.FileResponse(p, headers={"Content-Type": kind, "Cache-Control": "no-cache",
+                                        "X-Content-Type-Options": "nosniff"})      # answers range requests
 
 
 _PROXY: dict = {}
@@ -387,7 +395,7 @@ def _proxy(p):
         picture = ["-c:v", "copy"] if i["vcodec"] == "h264" and i["pix_fmt"] in ("yuv420p", "yuvj420p") else [
             "-vf", "scale=-2:min(540\\,trunc(ih/2)*2),format=yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-crf",
             "25", "-g", "12", "-threads", "4"]                          # H.264 only needs another container: seconds
-        r = subprocess.run([video_io.ffmpeg(), "-y", "-v", "error", "-nostdin", "-threads", "4", "-i", p, "-map",
+        r = subprocess.run([video_io.ffmpeg(), "-y", "-v", "error", "-nostdin", "-threads", "4", *safety.FILES_ONLY, "-i", p, "-map",
                             f"0:{i['stream']}", "-map", "0:a:0?", *picture, "-c:a", "aac", "-ac", "2", "-movflags",
                             "+faststart", "-f", "mp4", part], capture_output=True, creationflags=video_io.NO_WINDOW)
         if r.returncode:
@@ -453,7 +461,7 @@ _SWAPS: dict = {}
 async def swap(request):
     from . import export3d
     b = await request.json()
-    p = os.path.abspath(b["path"])
+    p = safety.local_path(b["path"])
     export3d.swapped_name(p)                                            # only our own 3D videos
     if not os.path.isfile(p):
         raise ValueError(f"Not found: {p}")
@@ -478,13 +486,13 @@ async def swap(request):
 @routes.post("/h3depth/open")
 @_local
 async def open_folder(request):
-    p = os.path.abspath((await request.json())["path"])
-    if not os.path.isdir(p):                                            # folders only: this never starts a file
-        raise ValueError(f"folder not found: {p}")
-    if sys.platform == "win32":
-        os.startfile(p)
-    else:
-        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", p])
+    p = safety.local_path((await request.json())["path"])
+    if not os.path.isdir(p):
+        raise ValueError(f"Folder not found: {p}")
+    if not (safety.inside(p, folder_paths.get_output_directory()) or os.path.normcase(p) in _LISTED
+            or await asyncio.to_thread(lambda: any(OWN_OUTPUT.search(n) for n in os.listdir(p)))):
+        raise ValueError("Only folders with results of this app can be opened")
+    safety.show_folder(p)
     return web.json_response({})
 
 
@@ -502,7 +510,7 @@ async def monitor_switch(request):
     on = bool((await request.json())["on"])
     try:
         if on:
-            await asyncio.to_thread(shift3d.turn_on, f"{request.scheme}://{request.host}/h3depth/monitor/page")
+            await asyncio.to_thread(shift3d.turn_on, f"{request.scheme}://{request.host}/h3depth/monitor/page")    # loopback: _local
         else:
             await asyncio.to_thread(shift3d.turn_off)
     except (RuntimeError, subprocess.TimeoutExpired) as e:

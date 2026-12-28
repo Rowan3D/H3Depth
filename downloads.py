@@ -16,6 +16,7 @@ import urllib.request
 
 import folder_paths
 
+from . import safety
 from .auto3d import CLIP_FILE, SOD_FILE
 
 LOG = logging.getLogger("h3_depth")
@@ -139,7 +140,7 @@ def _fetch(key, f, part, stop):
     while have < size:
         try:
             req = urllib.request.Request(f["url"], headers={"User-Agent": "Mozilla/5.0", **({"Range": f"bytes={have}-"} if have else {})})
-            with urllib.request.urlopen(req, timeout=30, context=_context()) as r, open(part, "ab" if have else "wb") as fh:
+            with safety.open_url(req, 30, _context()) as r, open(part, "ab" if have else "wb") as fh:
                 if have and r.status != 206:                             # the server starts over: so do we
                     fh.truncate(0)
                     have, sha, t0, first = 0, hashlib.sha256(), time.monotonic(), 0

@@ -17,10 +17,13 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 
 import psutil
 
 import folder_paths
+
+from . import safety
 
 LOG = logging.getLogger("h3_depth")
 NAME = "Owl3D Shift"                                                    # how the monitor names itself (EDID)
@@ -226,7 +229,9 @@ def show(what: dict | None = None) -> dict:
     global _show
     if what is not None:
         url = str(what.get("url") or "")
-        if url and not url.split("?")[0].endswith(("/h3depth/video", "/view")):
+        u = urllib.parse.urlsplit(url)                                  # a video of this ComfyUI, never of another site
+        if url and ((u.scheme or u.netloc) and not (u.scheme in ("http", "https") and safety.loopback(u.hostname))
+                    or "\\" in url or not u.path.endswith(("/h3depth/video", "/view"))):
             raise ValueError("Not a video of this app")
         _show = {"url": url, "eyes": what.get("eyes") if what.get("eyes") in ("parallel", "cross-eyed") else None,
                  "t": float(what.get("t") or 0), "playing": bool(what.get("playing")), "sent": float(what.get("sent") or 0)}

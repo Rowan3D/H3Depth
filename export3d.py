@@ -235,9 +235,9 @@ def save_depth(depth: dict, kind: str, base: str, invert: bool, use_audio: bool,
         # the master as it is, plus the audio: a stream copy, bit-exact
         out = base + ".mkv"
         a = _audio(depth, use_audio)
-        cmd = [video_io.ffmpeg(), "-y", "-v", "error", "-nostdin", "-i", depth["path"]]
+        cmd = [video_io.ffmpeg(), "-y", "-v", "error", "-nostdin", *video_io.FILES_ONLY, "-i", depth["path"]]
         if a:
-            cmd += ["-ss", f"{a['audio_start']:.6f}", "-t", f"{a['audio_dur']:.6f}", "-i", a["audio_src"],
+            cmd += ["-ss", f"{a['audio_start']:.6f}", "-t", f"{a['audio_dur']:.6f}", *video_io.FILES_ONLY, "-i", a["audio_src"],
                     "-map", "0:v:0", "-map", "1:a:0?", "-c:a", "aac", "-b:a", "192k"]
         cmd += ["-c:v", "copy", out]
         r = subprocess.run(cmd, capture_output=True, text=True, creationflags=video_io.NO_WINDOW)
@@ -313,7 +313,7 @@ def swap_eyes(path: str, crf: int, progress=None) -> str:
         return out
     info = video_io.probe(path)
     part = out + ".part"
-    cmd = [video_io.ffmpeg(), "-y", "-v", "error", "-nostdin", "-nostats", "-progress", "pipe:1", "-i", path, "-filter_complex",
+    cmd = [video_io.ffmpeg(), "-y", "-v", "error", "-nostdin", "-nostats", "-progress", "pipe:1", *video_io.FILES_ONLY, "-i", path, "-filter_complex",
            "[0:v:0]split[a][b];[a]crop=iw/2:ih:iw/2:0[r];[b]crop=iw/2:ih:0:0[l];[r][l]hstack[v]", "-map", "[v]", "-map", "0:a?",
            "-c:a", "copy", "-c:v", "libx264", "-preset", "medium", "-crf", str(max(0, min(40, crf) - 2)), "-pix_fmt", "yuv420p",
            "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv", "-movflags",

@@ -25,6 +25,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .safety import FILES_ONLY
+
 NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 
 
@@ -73,7 +75,7 @@ def ffmpeg() -> str:
 def _measure(path: str) -> float:
     """length in seconds of a file that does not say it (a recording that was cut off, a live stream): reads through
     the file without decoding it"""
-    r = subprocess.run([ffmpeg(), "-v", "error", "-nostdin", "-i", path, "-map", "0:v:0", "-c", "copy", "-f", "null",
+    r = subprocess.run([ffmpeg(), "-v", "error", "-nostdin", *FILES_ONLY, "-i", path, "-map", "0:v:0", "-c", "copy", "-f", "null",
                         "-progress", "-", "-"], capture_output=True, creationflags=NO_WINDOW)
     t = re.findall(rb"out_time_us=(\d+)", r.stdout)
     return int(t[-1]) / 1e6 if t else 0.0
@@ -102,7 +104,7 @@ def _probe(path: str, _mtime: int, _size: int) -> dict:
     fp = _find("ffprobe")
     if fp is not None:
         # utf-8, not Windows' own code page: titles and comments in the file can hold any character
-        out = subprocess.run([fp, "-v", "error", "-show_streams", "-show_format", "-of", "json", path],
+        out = subprocess.run([fp, "-v", "error", *FILES_ONLY, "-show_streams", "-show_format", "-of", "json", path],
                              capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
         if out.returncode == 0 and out.stdout:
             meta = json.loads(out.stdout)
@@ -128,7 +130,7 @@ def _probe(path: str, _mtime: int, _size: int) -> dict:
                     "pix_fmt": vs.get("pix_fmt", ""), "stream": int(vs["index"]), "vcodec": vs.get("codec_name", ""),
                     "acodec": au.get("codec_name", "") if au else ""}
     import av  # fallback without ffprobe
-    with av.open(path) as c:
+    with av.open(path, options={"protocol_whitelist": "file"}) as c:
         vs = next((v for v in c.streams.video if not int(v.disposition) & 0x400), None)
         if vs is None:
             raise ValueError(f"{os.path.basename(path)} has no video stream")
@@ -157,7 +159,7 @@ class FrameReader:
         # these have no index: jumping to a time can land after the only picture that starts there, so read up to it
         seek = ["-ss", f"{start:.6f}"] if start > 0 else []
         late = path.lower().endswith((".ts", ".mts", ".m2ts", ".mpg", ".mpeg", ".vob"))
-        cmd += ([] if late else seek) + ["-i", path] + (seek if late else [])
+        cmd += ([] if late else seek) + [*FILES_ONLY, "-i", path] + (seek if late else [])
         if duration is not None:
             cmd += ["-t", f"{duration:.6f}"]
         vf = []
@@ -260,7 +262,7 @@ class VideoWriter:
                 cmd += ["-ss", f"{audio_start:.6f}"]
             if audio_dur is not None:
                 cmd += ["-t", f"{audio_dur:.6f}"]
-            cmd += ["-i", audio_src, "-map", "0:v:0", "-map", "1:a:0?", "-c:a", "aac", "-b:a", "192k"]
+            cmd += [*FILES_ONLY, "-i", audio_src, "-map", "0:v:0", "-map", "1:a:0?", "-c:a", "aac", "-b:a", "192k"]
         if kind in ("png16", "png"):
             os.makedirs(path, exist_ok=True)
             cmd += ["-c:v", "png", "-pix_fmt", "gray16be" if kind == "png16" else "rgb24", "-start_number", "0",

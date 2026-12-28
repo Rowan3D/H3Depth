@@ -39,7 +39,7 @@ SEAM = (0.75, 0.5, 0.25)        # share of the previous window's prediction in t
 
 
 def load_model(path: Path = DEFAULT_MODEL, device: str = "cuda") -> NTVideoInpaintV2B:
-    ck = torch.load(path, map_location="cpu", weights_only=False)
+    ck = torch.load(path, map_location="cpu", weights_only=True)
     if not str(ck.get("name", "")).startswith("inpaint.nt_video_inpaint_v2"):
         raise ValueError(f"{path}: not an nt_video_inpaint_v2 model ({ck.get('name')})")
     m = NTVideoInpaintV2B(**ck.get("kwargs", {}))

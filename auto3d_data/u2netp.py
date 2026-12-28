@@ -1,6 +1,7 @@
 # From U2-Net: Going Deeper with Nested U-Structure for Salient Object Detection
 # https://github.com/xuebinqin/U-2-Net
 # U2NETP: Small net
+# Changed for H3Depth: the unused download and benchmark functions were removed.
 
 import torch
 import torch.nn as nn
@@ -428,43 +429,3 @@ class U2NETP(nn.Module):
             return d0, d1, d2, d3, d4, d5, d6
         else:
             return torch.sigmoid(d0)
-
-    def load(self, map_location="cpu"):
-        # TODO: This requires preprocessing of the input (LAB and normalize)
-        self.load_state_dict(torch.hub.load_state_dict_from_url(
-            "https://github.com/nagadomi/nunif/releases/download/0.0.0/u2netp.pth",
-            weights_only=True, map_location=map_location))
-        return self
-
-
-def _bench():
-    import time
-    device = "cuda:0"
-    N = 100
-    B = 1
-    S = (192, 192)  # 170-550FPS (depends on batch-size)
-    do_compile = False  # When True, 300-950FPS
-    model = U2NETP().cuda().eval()
-    if do_compile:
-        model = torch.compile(model)
-    x = torch.zeros((B, 3, *S)).to(device)
-    with torch.inference_mode(), torch.autocast(device_type="cuda"):
-        z, *_ = model(x)
-        print(z.shape)
-        params = sum([p.numel() for p in model.parameters()])
-        print(f"{params}")
-
-    # benchmark
-    torch.cuda.synchronize()
-    t = time.time()
-    with torch.inference_mode(), torch.autocast(device_type="cuda"):
-        for _ in range(N):
-            z = model(x)
-    torch.cuda.synchronize()
-    print(1 / ((time.time() - t) / (B * N)), "FPS")
-    max_vram_mb = int(torch.cuda.max_memory_allocated(device) / (1024 * 1024))
-    print(f"GPU Max Memory Allocated {max_vram_mb}MB")
-
-
-if __name__ == "__main__":
-    _bench()

@@ -65,11 +65,24 @@ There is no build step. Edit a file, then restart ComfyUI for the Python files o
 | [`export3d.py`](export3d.py), [`rowan3d/`](rowan3d), [`rowan_inpaint.py`](rowan_inpaint.py) | Makes the 3D video and fills in the gaps |
 | [`shift3d.py`](shift3d.py), [`owl3d.ps1`](owl3d.ps1), [`web/shift.html`](web/shift.html) | The Owl3D Shift |
 | [`video_io.py`](video_io.py) | Reads and writes video |
+| [`safety.py`](safety.py) | What the app may read, open and download |
 | [`vendor/`](vendor) | Parts of nunif/iw3, with their imports changed |
 
 The separate nodes are **H3 Depth Model Loader**, **H3 Load Video**, **H3 Video Depth**, **H3 Save Depth** and **H3 Save 3D**.
 
 Found a bug or want to suggest a change? Open an issue or a pull request.
+
+## What the app can access
+
+The app works with videos anywhere on your computer, so it can list folders and play the video files in them. To keep that private:
+
+- It only answers ComfyUI's own page in a browser on the same computer. Other websites, other computers, proxies and tunnels are refused.
+- The player, the thumbnails and the nodes only take video files, and names in a workflow can't lead outside ComfyUI's own folders.
+- Network addresses such as `\\server\share` are refused. Give the network folder a drive letter in Windows instead.
+- Folder buttons only open folders in your file manager.
+- It downloads nothing until you click **Download**, and then only the listed model files, from Hugging Face and GitHub. Each file is checked before it is used, and model files can't run code when they are loaded.
+
+If you find a security problem, please open an issue that asks for a private contact, and leave the details out of it.
 
 ## Licence
 
