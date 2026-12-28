@@ -1,0 +1,18 @@
+[project]
+name = "h3depth"
+description = "Monocular depth estimation for video, with automatic 3D, made with MiniMax H3. One step, videos of any length, 16-bit depth, on a 16 GB graphics card. Opens as an app and downloads its own models."
+version = "1.0.0"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+dependencies = []
+
+[project.urls]
+Repository = "https://github.com/Rowan3D/H3Depth"
+Documentation = "https://huggingface.co/Rowan3D/H3Depth"
+"Bug Tracker" = "https://github.com/Rowan3D/H3Depth/issues"
+
+[tool.comfy]
+PublisherId = "rowan3d"
+DisplayName = "H3Depth: video depth and automatic 3D"
+Icon = "https://raw.githubusercontent.com/Rowan3D/H3Depth/main/docs/icon.png"
+requires-comfyui = ">=0.46.0"
