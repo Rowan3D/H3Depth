@@ -30,6 +30,13 @@ from .safety import FILES_ONLY
 NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 
 
+NO_FFMPEG = ("ffmpeg is missing. It reads and saves the videos. "
+             + ("Open PowerShell, run: winget install Gyan.FFmpeg" if sys.platform == "win32" else
+                "In a terminal, run: brew install ffmpeg" if sys.platform == "darwin" else
+                "Install it with your package manager, such as: sudo apt install ffmpeg")
+             + " - then close ComfyUI completely and start it again.")
+
+
 def _find(name: str) -> str | None:
     p = shutil.which(name)
     if p:
@@ -61,7 +68,7 @@ def ffmpeg() -> str:
     """the first ffmpeg found, but one that reads AV1 before one that does not"""
     first = _find("ffmpeg")
     if first is None:
-        raise RuntimeError("ffmpeg was not found (looked on PATH, in C:/ffmpeg/bin and in imageio-ffmpeg)")
+        raise RuntimeError(NO_FFMPEG)
     if _has_av1(first):
         return first
     exe = "ffmpeg.exe" if sys.platform == "win32" else "ffmpeg"
@@ -134,12 +141,19 @@ def _probe(path: str, _mtime: int, _size: int) -> dict:
         vs = next((v for v in c.streams.video if not int(v.disposition) & 0x400), None)
         if vs is None:
             raise ValueError(f"{os.path.basename(path)} has no video stream")
+        w, h = vs.codec_context.width, vs.codec_context.height
+        try:                                                            # a phone's upright video is stored on its side
+            f = next(c.decode(vs), None)
+            if f is not None and abs(int(f.rotation)) % 180 == 90:
+                w, h = h, w
+        except av.FFmpegError:                                          # a damaged start: ffmpeg skips it, as below
+            pass
         fps = _rate(vs.average_rate, vs.guessed_rate)
         dur = float(c.duration / 1e6) if c.duration else _measure(path)
-        return {"width": vs.codec_context.width, "height": vs.codec_context.height, "fps": fps, "duration": dur,
+        return {"width": w, "height": h, "fps": fps, "duration": dur,
                 "frames": vs.frames or int(round(dur * float(fps))), "audio": len(c.streams.audio) > 0,
-                "pix_fmt": vs.codec_context.pix_fmt or "", "stream": vs.index, "vcodec": vs.codec_context.name,
-                "acodec": c.streams.audio[0].codec_context.name if c.streams.audio else ""}
+                "pix_fmt": vs.codec_context.pix_fmt or "", "stream": vs.index, "vcodec": vs.codec_context.codec.canonical_name,
+                "acodec": c.streams.audio[0].codec_context.codec.canonical_name if c.streams.audio else ""}
 
 
 def fps_str(fps: Fraction) -> str:

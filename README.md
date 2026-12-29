@@ -18,7 +18,7 @@
 
 ## Install
 
-You need an up-to-date [ComfyUI](https://github.com/comfyanonymous/ComfyUI) with MiniMax H3 support and App Mode, and [ffmpeg](https://ffmpeg.org/download.html). It was made on an RTX 4080 16 GB with 64 GB of system memory.
+You need an up-to-date [ComfyUI](https://github.com/comfyanonymous/ComfyUI) with MiniMax H3 support and App Mode, and [ffmpeg](https://ffmpeg.org/download.html). ComfyUI Manager installs a small copy of ffmpeg with the app; if you install the app by hand, you need ffmpeg yourself. On Windows, open PowerShell and run `winget install Gyan.FFmpeg`, then restart ComfyUI. It was made on an RTX 4080 16 GB with 64 GB of system memory.
 
 1. In ComfyUI's `custom_nodes` folder, run:
 

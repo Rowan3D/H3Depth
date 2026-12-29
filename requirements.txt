@@ -1,0 +1,2 @@
+# only used when no ffmpeg is installed on this computer
+imageio-ffmpeg>=0.6.0
