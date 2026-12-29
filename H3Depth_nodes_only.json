@@ -1,0 +1,354 @@
+{
+ "id": "7b1e6d52-93c4-4f0e-8a27-1229d1000002",
+ "revision": 0,
+ "last_node_id": 7,
+ "last_link_id": 5,
+ "nodes": [
+  {
+   "id": 1,
+   "type": "H3DepthModelLoader",
+   "pos": [
+    40,
+    60
+   ],
+   "size": [
+    400,
+    260
+   ],
+   "flags": {},
+   "order": 0,
+   "mode": 0,
+   "inputs": [],
+   "outputs": [
+    {
+     "name": "depth_model",
+     "type": "H3_DEPTH_MODEL",
+     "links": [
+      1
+     ]
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "H3DepthModelLoader",
+    "models": [
+     {
+      "name": "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+      "url": "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+      "directory": "diffusion_models"
+     },
+     {
+      "name": "minimax_h3_depth_d10_step40000.safetensors",
+      "url": "https://huggingface.co/Rowan3D/H3Depth/resolve/main/loras/minimax_h3_depth_d10_step40000.safetensors",
+      "directory": "loras"
+     },
+     {
+      "name": "minimax_h3_video_vae_fp16.safetensors",
+      "url": "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_video_vae_fp16.safetensors",
+      "directory": "vae"
+     },
+     {
+      "name": "h3_depth_head_c_d10.safetensors",
+      "url": "https://huggingface.co/Rowan3D/H3Depth/resolve/main/depth_heads/h3_depth_head_c_d10.safetensors",
+      "directory": "depth_heads"
+     }
+    ]
+   },
+   "widgets_values": [
+    "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+    "minimax_h3_depth_d10_step40000.safetensors",
+    "minimax_h3_video_vae_fp16.safetensors",
+    "h3_depth_head_c_d10.safetensors",
+    "cached caption (no text encoder needed)",
+    "off",
+    true
+   ]
+  },
+  {
+   "id": 2,
+   "type": "H3LoadVideo",
+   "pos": [
+    40,
+    370
+   ],
+   "size": [
+    400,
+    520
+   ],
+   "flags": {},
+   "order": 1,
+   "mode": 0,
+   "inputs": [],
+   "outputs": [
+    {
+     "name": "video",
+     "type": "H3_VIDEO",
+     "links": [
+      2
+     ]
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "H3LoadVideo"
+   },
+   "widgets_values": [
+    "",
+    "0:00",
+    "end",
+    "source",
+    "",
+    "image"
+   ]
+  },
+  {
+   "id": 3,
+   "type": "H3VideoDepth",
+   "pos": [
+    490,
+    60
+   ],
+   "size": [
+    400,
+    420
+   ],
+   "flags": {},
+   "order": 2,
+   "mode": 0,
+   "inputs": [
+    {
+     "name": "depth_model",
+     "type": "H3_DEPTH_MODEL",
+     "link": 1
+    },
+    {
+     "name": "video",
+     "type": "H3_VIDEO",
+     "link": 2
+    }
+   ],
+   "outputs": [
+    {
+     "name": "depth",
+     "type": "H3_DEPTH",
+     "links": [
+      3,
+      4,
+      5
+     ]
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "H3VideoDepth"
+   },
+   "widgets_values": [
+    1024,
+    124,
+    "7 latents (22 frames)",
+    5,
+    42,
+    "fixed",
+    "auto (4 / 2 / 1 by motion)",
+    1.0
+   ]
+  },
+  {
+   "id": 4,
+   "type": "H3SaveDepthVideo",
+   "pos": [
+    490,
+    530
+   ],
+   "size": [
+    400,
+    200
+   ],
+   "flags": {},
+   "order": 3,
+   "mode": 0,
+   "inputs": [
+    {
+     "name": "depth",
+     "type": "H3_DEPTH",
+     "link": 3
+    }
+   ],
+   "outputs": [],
+   "properties": {
+    "Node name for S&R": "H3SaveDepthVideo"
+   },
+   "widgets_values": [
+    "depth 16-bit (FFV1 .mkv)",
+    "H3_depth/depth",
+    false,
+    true,
+    false
+   ],
+   "title": "Save 16-bit depth"
+  },
+  {
+   "id": 5,
+   "type": "H3SaveDepthVideo",
+   "pos": [
+    940,
+    60
+   ],
+   "size": [
+    440,
+    400
+   ],
+   "flags": {},
+   "order": 4,
+   "mode": 0,
+   "inputs": [
+    {
+     "name": "depth",
+     "type": "H3_DEPTH",
+     "link": 4
+    }
+   ],
+   "outputs": [],
+   "properties": {
+    "Node name for S&R": "H3SaveDepthVideo"
+   },
+   "widgets_values": [
+    "compare (RGB | depth .mp4)",
+    "H3_depth/compare",
+    false,
+    true,
+    false
+   ],
+   "title": "Save side by side (video | depth)"
+  },
+  {
+   "id": 6,
+   "type": "H3Save3D",
+   "pos": [
+    1430,
+    60
+   ],
+   "size": [
+    440,
+    860
+   ],
+   "flags": {},
+   "order": 5,
+   "mode": 0,
+   "inputs": [
+    {
+     "name": "depth",
+     "type": "H3_DEPTH",
+     "link": 5
+    }
+   ],
+   "outputs": [],
+   "properties": {
+    "Node name for S&R": "H3Save3D"
+   },
+   "widgets_values": [
+    "stereo (Rowan inpaint)",
+    "Cross-eyed (RLF)",
+    3.0,
+    0.5,
+    1.0,
+    2,
+    2,
+    1,
+    0,
+    0,
+    "Rowan_High-Depth_Inpaint_v1-Medium.pth",
+    1024,
+    16,
+    "H3_3D/3d",
+    true,
+    true,
+    1.0,
+    8.0,
+    true,
+    "follow",
+    "medium",
+    false,
+    false,
+    false,
+    false
+   ],
+   "title": "Save 3D video"
+  },
+  {
+   "id": 7,
+   "type": "MarkdownNote",
+   "pos": [
+    1920,
+    60
+   ],
+   "size": [
+    560,
+    860
+   ],
+   "flags": {},
+   "order": 6,
+   "mode": 0,
+   "inputs": [],
+   "outputs": [],
+   "properties": {
+    "Node name for S&R": "MarkdownNote"
+   },
+   "widgets_values": [
+    "## H3Depth, nodes only\n\nDepth and 3D from one video, without the app. For folders, a timeline and a progress page, open `H3Depth.app.json` instead.\n\n1. **H3 Load Video**: pick or upload a video. `start_time` and `end_time` use only a part of it, for example 0:05 and 0:20. `path_override` takes the full path of a video anywhere on this computer.\n2. Press **Run**. The depth is made first, then every save node writes its file.\n3. Results go to ComfyUI's `output` folder, in `H3_depth` and `H3_3D`. Nothing is overwritten.\n\nDon't need one of the results? Click its node and press **Ctrl+B** to skip it.\n\n### Settings worth knowing\n- **long_side** (H3 Video Depth): 1024 is a good start. 1280 is sharper and slower, 768 is faster.\n- **Out of memory?** Lower `window_frames` or `long_side`.\n- **frames_per_latent**: auto suits most videos. 2 or 1 makes sparks, rain and debris sharper, and takes longer.\n- **frame_rate** (H3 Load Video): 24 is much quicker for 50 and 60 fps videos.\n- **output_long_side** (H3 Save 3D): 1920 makes a 4K video into 1920 x 1080 3D, which is much quicker. 0 = the video's own size.\n- **auto_strength** sets the 3D strength for each shot: `strength_min` for wide shots, `strength` for medium ones, `strength_max` for close-ups. Off = `strength` everywhere.\n- **auto_convergence** finds the subject and puts it on the screen. Off = `convergence` everywhere.\n- **layout**: cross-eyed or parallel.\n- **depth_2x** (loader): pick `h3_depth_head_2x_d10` for depth at twice the size.\n- **fast_decoder** (loader): about twice as fast, with no visible change.\n\n### Model files\n| File | Folder in `models` |\n|---|---|\n| [minimax_h3_ref2va_pruned_int8_convrot](https://huggingface.co/Comfy-Org/MiniMax-H3/tree/main/diffusion_models) | `diffusion_models` |\n| [minimax_h3_video_vae_fp16](https://huggingface.co/Comfy-Org/MiniMax-H3/tree/main/vae) | `vae` |\n| [minimax_h3_depth_d10_step40000](https://huggingface.co/Rowan3D/H3Depth/tree/main/loras) | `loras` |\n| [h3_depth_head_c_d10](https://huggingface.co/Rowan3D/H3Depth/tree/main/depth_heads) | `depth_heads` |\n| [Rowan_High-Depth_Inpaint_v1-Medium](https://huggingface.co/Rowan3D/H3Depth/tree/main/inpaint), for inpainted 3D | `rowan_inpaint` |\n| [clip_vitb32_laion400m_visual_fp16](https://huggingface.co/Rowan3D/H3Depth/tree/main/auto3d), for the auto settings | `h3_auto3d` |\n| [iw3_sod_v1_20260125](https://github.com/nagadomi/nunif/releases/tag/0.0.0), for the auto settings. Rename it to `iw3_sod_v1.pth` | `h3_auto3d` |\n\nThe app can also download all of these for you: open `H3Depth.app.json` once and press **Download all**. You don't need the text encoder."
+   ],
+   "title": "How to use"
+  }
+ ],
+ "links": [
+  [
+   1,
+   1,
+   0,
+   3,
+   0,
+   "H3_DEPTH_MODEL"
+  ],
+  [
+   2,
+   2,
+   0,
+   3,
+   1,
+   "H3_VIDEO"
+  ],
+  [
+   3,
+   3,
+   0,
+   4,
+   0,
+   "H3_DEPTH"
+  ],
+  [
+   4,
+   3,
+   0,
+   5,
+   0,
+   "H3_DEPTH"
+  ],
+  [
+   5,
+   3,
+   0,
+   6,
+   0,
+   "H3_DEPTH"
+  ]
+ ],
+ "groups": [],
+ "config": {},
+ "extra": {
+  "ds": {
+   "scale": 0.7,
+   "offset": [
+    40,
+    40
+   ]
+  }
+ },
+ "version": 0.4
+}

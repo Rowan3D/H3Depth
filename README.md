@@ -68,6 +68,8 @@ There is no build step. Edit a file, then restart ComfyUI for the Python files o
 | [`safety.py`](safety.py) | What the app may read, open and download |
 | [`vendor/`](vendor) | Parts of nunif/iw3, with their imports changed |
 
+**Prefer normal nodes to the app?** Open [`H3Depth_nodes_only.json`](H3Depth_nodes_only.json). It makes the same depth and 3D from one video at a time.
+
 The separate nodes are **H3 Depth Model Loader**, **H3 Load Video**, **H3 Video Depth**, **H3 Save Depth** and **H3 Save 3D**.
 
 Found a bug or want to suggest a change? Open an issue or a pull request.

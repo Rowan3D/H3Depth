@@ -286,7 +286,8 @@ def model_path(name):
     import folder_paths
     p = folder_paths.get_full_path("h3_auto3d", name)
     if p is None:
-        raise FileNotFoundError(f"Auto 3D needs {name} in models/h3_auto3d. The H3Depth page has a button to download it.")
+        raise FileNotFoundError(f"Auto 3D needs {name} in models/h3_auto3d. The H3Depth app has a button to "
+                                "download it, or get it from huggingface.co/Rowan3D/H3Depth (folder auto3d).")
     return p
 
 

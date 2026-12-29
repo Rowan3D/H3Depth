@@ -29,6 +29,7 @@ import comfy.utils
 import folder_paths
 
 from . import export3d, long_video, safety, video_io
+from .auto3d import CLIP_FILE, MODES, SOD_FILE, STABILITY, model_path
 from .fast_decoder import load_vae, why_not
 
 LOG = logging.getLogger("h3_depth")
@@ -243,6 +244,11 @@ class H3DepthModelLoader:
                                               "comes out at twice the processing size (long_side 1280 -> 2560), with "
                                               "detail from the source video read again at 2x. Use a source at least "
                                               "that big for real extra detail. off = the processing size."}),
+        }, "optional": {
+            "fast_decoder": ("BOOLEAN", {"default": True,
+                                         "tooltip": "Runs the video decoder in INT8, about twice as fast with no visible "
+                                                    "change. Falls back to the original where it can't run. Off = the "
+                                                    "original fp16 decoder."}),
         }}
 
     RETURN_TYPES = ("H3_DEPTH_MODEL",)
@@ -388,6 +394,8 @@ class H3LoadVideo:
 
     @classmethod
     def VALIDATE_INPUTS(cls, video, start_time="0:00", end_time="end", path_override="", **kw):
+        if not (video or path_override.strip()):
+            return "Pick or upload a video first."
         try:
             p = cls._path(video, path_override)
             if not p.lower().endswith(VIDEO_EXT) or not os.path.isfile(p):
@@ -537,9 +545,11 @@ class H3Save3D:
             "layout": (["Cross-eyed (RLF)", "Parallel (LRF)"], {"default": "Cross-eyed (RLF)",
                        "tooltip": "Stereo only. Cross-eyed: right eye's view on the left."}),
             "strength": ("FLOAT", {"default": 5.0, "min": 0.0, "max": 40.0, "step": 0.1,
-                                   "tooltip": "Depth range as % of each eye's width (Crossview: 0-15)."}),
+                                   "tooltip": "Depth range as % of each eye's width (Crossview: 0-15). With "
+                                              "auto_strength on: what a medium shot gets."}),
             "convergence": ("FLOAT", {"default": 0.5, "min": 0.0, "max": 1.0, "step": 0.01,
-                                      "tooltip": "Depth on the screen plane: 0 = far, 1 = near."}),
+                                      "tooltip": "Depth on the screen plane: 0 = far, 1 = near. With auto_convergence on it "
+                                                 "moves the subject: below 0.5 in front of the screen, above behind."}),
             "smoothing": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 5.0, "step": 0.1,
                                     "tooltip": "Depth smoothing, px at the depth's own size (softens noisy edges)."}),
             "edge_fix_x": ("INT", {"default": 2, "min": 0, "max": 12,
@@ -550,32 +560,74 @@ class H3Save3D:
                                    "tooltip": "Grow near objects at their edges by N px (at 1920 wide)."}),
             "dilate_in": ("INT", {"default": 0, "min": 0, "max": 16, "tooltip": "Shrink them by N px."}),
             "output_long_side": ("INT", {"default": 0, "min": 0, "max": 8192, "step": 2,
-                                         "tooltip": "0 = the source's size (the depth is upscaled to it)."}),
+                                         "tooltip": "Longest side of each eye. 1920 makes a 3840x2160 video into "
+                                                    "1920x1080, which is much quicker. Never made bigger than the "
+                                                    "video. 0 = the video's own size."}),
             "inpaint_model": (inp, {"default": inp[0]}),
             "inpaint_size": ("INT", {"default": 1280, "min": 256, "max": 4096, "step": 32,
                                      "tooltip": "The inpainting network runs with each eye's longest side at most this."}),
             "crf": ("INT", {"default": 16, "min": 0, "max": 40, "tooltip": "H.264 quality (lower = better, bigger)."}),
             "filename_prefix": ("STRING", {"default": "H3_3D/3d"}),
             "audio": ("BOOLEAN", {"default": True}),
+        }, "optional": {                                                # added at the end: older workflows still load
+            "auto_strength": ("BOOLEAN", {"default": False,
+                                          "tooltip": "3D strength per shot from how close it is: wide shots less, "
+                                                     "close-ups more. Needs the two auto 3D models."}),
+            "strength_min": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 30.0, "step": 0.5,
+                                       "tooltip": "auto_strength: what a wide shot gets."}),
+            "strength_max": ("FLOAT", {"default": 8.0, "min": 0.0, "max": 30.0, "step": 0.5,
+                                       "tooltip": "auto_strength: what a close-up gets."}),
+            "auto_convergence": ("BOOLEAN", {"default": False,
+                                             "tooltip": "Finds the subject in each shot and puts it on the screen. Needs "
+                                                        "the two auto 3D models."}),
+            "auto_mode": (list(MODES), {"default": MODES[0],
+                                        "tooltip": "How the auto values change: follow = with the shot; per shot = one "
+                                                   "value from cut to cut; never jumps = smooth over cuts too."}),
+            "auto_stability": (list(STABILITY), {"default": "medium",
+                                                 "tooltip": "Higher = calmer auto values, slower to react."}),
+            "edge_guard": ("BOOLEAN", {"default": False,
+                                       "tooltip": "auto_convergence keeps what touches the sides behind the screen."}),
+            "show_strength": ("BOOLEAN", {"default": False, "tooltip": "Writes the strength on the video, to check it."}),
+            "show_convergence": ("BOOLEAN", {"default": False, "tooltip": "Writes the convergence on the video, to check it."}),
+            "show_focus": ("BOOLEAN", {"default": False, "tooltip": "Tints the subject that was found red, to check it."}),
         }}
 
     RETURN_TYPES = ()
     OUTPUT_NODE = True
     FUNCTION = "save"
     CATEGORY = "H3 depth"
+
+    @classmethod
+    def VALIDATE_INPUTS(cls, auto_strength=False, auto_convergence=False):    # before the depth is made, not after it
+        try:
+            if auto_strength or auto_convergence:
+                model_path(CLIP_FILE), model_path(SOD_FILE)
+        except FileNotFoundError as e:
+            return str(e)
+        return True
+
     DESCRIPTION = ("Stereo 3D from the 16-bit depth, stretched or inpainted with Rowan's model. Edge-aware dilation for clean disocclusions. With audio.")
 
     def save(self, depth, output, layout, strength, convergence, smoothing, edge_fix_x, edge_fix_y, dilate_out, dilate_in, output_long_side, inpaint_model, inpaint_size, crf,
-             filename_prefix, audio):
+             filename_prefix, audio, auto_strength=False, strength_min=1.0, strength_max=8.0, auto_convergence=False,
+             auto_mode=MODES[0], auto_stability="medium", edge_guard=False, show_strength=False, show_convergence=False,
+             show_focus=False):
         mode = {"stereo (stretch fill)": "stretch", "stereo (Rowan inpaint)": "inpaint"}[output]
         w, h = export3d.output_size(depth["source"], output_long_side)
+        inpaint = _inpaint_path(inpaint_model) if mode == "inpaint" else None
+        auto = {}
+        if auto_strength or auto_convergence:
+            auto = export3d.pick_auto(export3d.analyse_auto3d(
+                depth, _Progress(depth["frames"]), lo=strength_min, typical=strength, hi=strength_max, convergence=convergence,
+                mode=auto_mode, stability=auto_stability, guard=edge_guard), auto_strength, auto_convergence)
+        debug = {k for k, on in (("strength", show_strength), ("convergence", show_convergence), ("focus", show_focus)) if on}
         base, sub = _save_base(filename_prefix, w, h)
         files = export3d.save_3d(
             depth, mode, base, cross_eyed=layout.startswith("Cross"), strength=strength, convergence=convergence,
             smooth=smoothing, edge_x=edge_fix_x,
             edge_y=edge_fix_y, dilate_out=dilate_out, dilate_in=dilate_in, long_side=output_long_side,
-            inpaint_path=_inpaint_path(inpaint_model) if mode == "inpaint" else None, inpaint_size=inpaint_size,
-            crf=crf, use_audio=audio, progress=_Progress(depth["frames"]))
+            inpaint_path=inpaint, inpaint_size=inpaint_size,
+            crf=crf, use_audio=audio, progress=_Progress(depth["frames"]), auto=auto, debug=debug)
         return {"ui": _ui_video(files, sub)}
 
 

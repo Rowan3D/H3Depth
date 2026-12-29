@@ -487,8 +487,7 @@ class H3DepthApp:
             if wants_auto:
                 r = export3d.analyse_auto3d(depth, bar("Measuring the shots"), lo=strength_min, typical=strength, hi=strength_max,
                                             convergence=convergence, mode=auto_mode, stability=auto_stability, guard=edge_guard)
-                auto = {k: r[k] for k in ("at", "focus", "sure", *(("strength", "range") if auto_strength else ()),
-                                          *(("convergence",) if auto_convergence else ()))}
+                auto = export3d.pick_auto(r, auto_strength, auto_convergence)
             if save_depth:
                 files += export3d.save_depth(depth, "ffv1", base + "_depth", invert, audio, progress=bar("Saving depth"))
             if save_png:

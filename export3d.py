@@ -225,6 +225,12 @@ def analyse_auto3d(depth: dict, progress=None, **settings) -> dict:
     return auto3d.analyse(depth, lambda: (_src_reader(depth, *size), _depth_reader(depth)), progress=progress, **settings)
 
 
+def pick_auto(r: dict, strength: bool, convergence: bool) -> dict:
+    """what save_3d and StereoDebug need of analyse_auto3d's result, for the settings that are on"""
+    return {k: r[k] for k in ("at", "focus", "sure", *(("strength", "range") if strength else ()),
+                              *(("convergence",) if convergence else ()))}
+
+
 def save_depth(depth: dict, kind: str, base: str, invert: bool, use_audio: bool, progress=None,
                debug=(), stereo: "StereoDebug | None" = None) -> list[str]:
     """kind: 'ffv1' | 'png16' | 'preview' | 'compare'. base: output path without extension. debug: the compare video's
