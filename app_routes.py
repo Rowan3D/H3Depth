@@ -37,8 +37,8 @@ from aiohttp import web
 import folder_paths
 from server import PromptServer
 
-from . import safety, video_io
-from .app_node import OWN_OUTPUT, _view_item, folder_videos, is_video, natural, out_dir
+from . import images, safety, video_io
+from .app_node import OWN_OUTPUT, _view_item, folder_videos, is_media, is_video, natural, out_dir
 
 LOG = logging.getLogger("h3_depth")
 routes = PromptServer.instance.routes
@@ -76,13 +76,17 @@ def _key(p):
 def _describe(p):
     def make():
         try:
+            if images.is_still(p):
+                w, h = images.size(p)
+                return {"width": w, "height": h, "fps": 0, "duration": 0, "audio": False, "sound": "", "still": True}
             i = video_io.probe(p)
             return {"width": i["width"], "height": i["height"], "fps": round(float(i["fps"]), 3),
                     "duration": round(i["duration"], 2), "audio": i["audio"],
                     "sound": i["acodec"]}
         except Exception as e:  # noqa: BLE001 - shown on the video's row
             LOG.warning("[H3 depth] %s: %s", p, e)
-            return {"error": "Can't read this video"}
+            why = str(e).split(": ", 1)[-1][:120]
+            return {"error": why[:1].upper() + why[1:] if images.is_image(p) else "Can't read this video"}
     return {"path": p, "name": os.path.basename(p), "folder": os.path.dirname(p), **_cached(_INFO, _key(p), make, 4000)}
 
 
@@ -100,11 +104,11 @@ async def resolve(request):
             if os.path.isdir(p):
                 got = await asyncio.to_thread(folder_videos, p)
                 if not got:
-                    errors.append(f"No videos in {p}")
+                    errors.append(f"No videos or pictures in {p}")
             elif os.path.isfile(p):
-                got = [p] if p.lower().endswith(folder_ext()) else []
+                got = [p] if p.lower().endswith(folder_ext()) or images.is_image(p) else []
                 if not got:
-                    errors.append(f"Not a video: {os.path.basename(p)}")
+                    errors.append(f"Not a video or picture: {os.path.basename(p)}")
             else:
                 got = []
                 errors.append(f"Not found: {p}")
@@ -145,7 +149,7 @@ def _known():
 
 
 def _browse(path):
-    places = [{"name": n, "path": p} for n, p in _known() if n in ("Videos", "Movies", "Desktop", "Downloads")]
+    places = [{"name": n, "path": p} for n, p in _known() if n in ("Videos", "Movies", "Pictures", "Desktop", "Downloads")]
     places.append({"name": "ComfyUI input", "path": os.path.abspath(folder_paths.get_input_directory())})
     if sys.platform == "win32":
         places += [{"name": f"{d}: drive", "path": f"{d}:\\"} for d in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" if os.path.exists(f"{d}:\\")]
@@ -163,8 +167,8 @@ def _browse(path):
                 if e.is_dir():
                     if not (sys.platform == "win32" and e.stat(follow_symlinks=False).st_file_attributes & 0x2):  # hidden
                         folders.append({"name": e.name, "path": os.path.join(path, e.name)})
-                elif is_video(e.name):
-                    videos.append({"name": e.name, "path": os.path.join(path, e.name), "size": e.stat().st_size})
+                elif is_media(e.name):
+                    videos.append({"name": e.name, "still": not is_video(e.name), "path": os.path.join(path, e.name), "size": e.stat().st_size})
             except OSError:
                 continue
     parent = os.path.dirname(path)
@@ -264,8 +268,8 @@ async def locate(request):
 @_local
 async def upload(request):
     name = os.path.basename(request.query["name"].replace("\\", "/"))
-    if not is_video(name) or re.search(r'[<>:"|?*\x00-\x1f]', name):
-        raise ValueError(f"not a video: {name}")
+    if not is_media(name) or re.search(r'[<>:"|?*\x00-\x1f]', name):
+        raise ValueError(f"not a video or picture: {name}")
     d = os.path.join(folder_paths.get_input_directory(), "h3_depth")
     os.makedirs(d, exist_ok=True)
     stem, ext = os.path.splitext(name)
@@ -292,7 +296,7 @@ EYES = re.compile(r"(?:^|[^a-z0-9])(?:RLF|LRF)(?=[^a-z0-9]|$)", re.I)
 
 
 def _saved(folders, budget=4.0, most=2000):
-    """3D videos, told by their names, in these folders and the ones below: (items, was anything left out)"""
+    """3D videos and pictures, told by their names, in these folders and the ones below: (items, was anything left out)"""
     items, seen, end = [], set(), time.monotonic() + budget
     level = [(os.path.abspath(d), 0) for d in folders]
     while level:
@@ -309,7 +313,7 @@ def _saved(folders, budget=4.0, most=2000):
                         if e.is_dir(follow_symlinks=False):
                             if depth < 3:
                                 level.append((e.path, depth + 1))
-                        elif EYES.search(os.path.splitext(e.name)[0]) and e.name.lower().endswith(folder_ext()):
+                        elif EYES.search(os.path.splitext(e.name)[0]) and (e.name.lower().endswith(folder_ext()) or images.is_image(e.name)):
                             items.append({"path": e.path, "name": e.name, "mtime": e.stat().st_mtime})
                     except OSError:
                         continue
@@ -343,6 +347,12 @@ async def saved(request):
 
 def _thumb(p, t=None, eye=False):
     def make():
+        if images.is_image(p):
+            try:
+                return images.small(p, 320 if eye else 192, eye)
+            except ValueError as e:
+                LOG.warning("[H3 depth] %s", e)
+                return b""
         for at in (["1"] if t is None else [f"{t:.2f}"]) + ["0"]:
             r = subprocess.run([video_io.ffmpeg(), "-v", "error", "-nostdin", "-ss", at, *safety.FILES_ONLY, "-i", p, "-frames:v", "1", "-vf",
                                 "crop=iw/2:ih:0:0,scale=320:-2" if eye else "scale=192:-2", "-q:v", "5", "-f", "mjpeg", "-"], capture_output=True, timeout=20,
@@ -357,7 +367,7 @@ def _thumb(p, t=None, eye=False):
 @_local
 async def thumb(request):
     p = safety.local_path(request.query["path"])
-    if not p.lower().endswith(folder_ext()) or not os.path.isfile(p):
+    if not (p.lower().endswith(folder_ext()) or images.is_image(p)) or not os.path.isfile(p):
         return web.Response(status=404)
     t = max(0.0, float(request.query["t"])) if "t" in request.query else None
     async with _SEM:
@@ -368,7 +378,7 @@ async def thumb(request):
 
 def _video(path):
     p = safety.local_path(path)
-    if not p.lower().endswith(folder_ext()) or not os.path.isfile(p):
+    if not (p.lower().endswith(folder_ext()) or images.is_image(p)) or not os.path.isfile(p):
         raise ValueError(f"Not found: {p}")
     return p
 
@@ -377,6 +387,9 @@ def _video(path):
 @_local
 async def video(request):
     p = _video(request.query["path"])
+    if await asyncio.to_thread(images.is_still, p):                     # a picture: as a video that doesn't move
+        async with _SEM:
+            p = await asyncio.to_thread(images.as_video, p)
     kind = {".mov": "video/mp4", ".m4v": "video/mp4", ".mp4": "video/mp4", ".webm": "video/webm",
             ".mkv": "video/webm"}.get(os.path.splitext(p)[1].lower(), "application/octet-stream")
     return web.FileResponse(p, headers={"Content-Type": kind, "Cache-Control": "no-cache",

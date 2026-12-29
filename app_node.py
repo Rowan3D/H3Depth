@@ -1,4 +1,4 @@
-"""H3Depth app node (12-25): the whole depth workflow in one node, made for ComfyUI's App Mode.
+"""H3Depth app node (12-25): the whole depth workflow in one node, made for ComfyUI's App Mode. Pictures work too (12-29, images.py).
 
 Takes any number of videos (one path per line; a folder stands for all videos in it), does them one after another and
 saves the picked outputs in ComfyUI's output folder, next to each video, or in a folder of choice. The panel
@@ -20,7 +20,7 @@ from collections import OrderedDict
 import comfy.model_management as mm
 import folder_paths
 
-from . import export3d, safety, video_io
+from . import export3d, images, safety, video_io
 from .auto3d import CLIP_FILE, MODES, SOD_FILE, STABILITY, model_path
 from .long_video import processing_size
 from .nodes_video import (CACHED_CAPTION, RELEASE_HEADS, RELEASE_LORAS, VIDEO_EXT, H3DepthModelLoader, H3LoadVideo,
@@ -40,14 +40,21 @@ def is_video(name: str) -> bool:
     return name.lower().endswith(VIDEO_EXT) and not OWN_OUTPUT.search(name) and not name.startswith(".")
 
 
+def is_media(name: str) -> bool:
+    """a video or a picture, but not one of our own results"""
+    return is_video(name) or (images.is_image(name) and not OWN_OUTPUT.search(name) and not name.startswith("."))
+
+
 def natural(name: str):
     return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", name)]
 
 
 def folder_videos(folder: str) -> list[str]:
-    """the videos directly in a folder, in natural order (clip2 before clip10), without our own outputs"""
+    """the videos directly in a folder, in natural order (clip2 before clip10), without our own outputs. A folder without videos
+    stands for its pictures: next to videos, pictures are mostly covers and stills of them"""
     with os.scandir(folder) as it:
-        names = [e.name for e in it if e.is_file() and is_video(e.name)]
+        names = [e.name for e in it if e.is_file() and is_media(e.name)]
+    names = [n for n in names if is_video(n)] or names
     return [os.path.join(folder, n) for n in sorted(names, key=natural)]
 
 
@@ -67,10 +74,10 @@ def expand(source: str) -> list[tuple]:
         if os.path.isdir(p):
             files = folder_videos(p)
             if not files:
-                raise ValueError(f"No videos in {p}")
+                raise ValueError(f"No videos or pictures in {p}")
         elif os.path.isfile(p):
-            if not p.lower().endswith(VIDEO_EXT):
-                raise ValueError(f"Not a video: {os.path.basename(p)}")
+            if not p.lower().endswith(VIDEO_EXT) and not images.is_image(p):
+                raise ValueError(f"Not a video or picture: {os.path.basename(p)}")
             files = [p]
         else:
             raise FileNotFoundError(f"Not found: {p}")
@@ -178,7 +185,7 @@ class _Awake:
 
 
 # seconds per million pixels of one frame on an RTX 4080: only for the time left until a step has been timed here
-COST = {"Loading the models": 10.0, "Depth": 0.7, "2x pass": 0.1, "Measuring the shots": 0.01, "Saving depth": 0.005,
+COST = {"Loading the models": 10.0, "Depth": 0.7, "2x pass": 0.1, "Measuring the shots": 0.01, "Saving depth": 0.005, "Saving 8-bit depth": 0.02,
         "Saving frames": 0.05, "Saving side by side": 0.02, "Saving depth video": 0.02, "Making 3D": 0.015,
         "Making 3D, inpainted": 0.035}
 _TIMED: dict = {}                                                       # the same, as measured since ComfyUI started
@@ -376,7 +383,7 @@ class H3DepthApp:
     def VALIDATE_INPUTS(cls, source):                                   # only source: ComfyUI repeats the message for
         try:                                                            # every input named here. The rest: see _one
             if not expand(source):
-                return "Tick a video to run it." if str(source).strip() else "Add a video or a folder first."
+                return "Tick a video or picture to run it." if str(source).strip() else "Add a video, a picture or a folder first."
         except Exception as e:  # noqa: BLE001 - shown to the user
             return str(e)
         return True
@@ -401,7 +408,7 @@ class H3DepthApp:
     def run(self, source, unique_id=None, **kw):
         files = expand(source)
         if not files:
-            raise ValueError("Add a video or a folder first.")
+            raise ValueError("Add a video, a picture or a folder first.")
         items, failed = [], []
         for i, (f, start, end) in enumerate(files):
             info = {"path": f, "index": i, "count": len(files), "node": unique_id}
@@ -426,10 +433,11 @@ class H3DepthApp:
                    "frames": frames, "steps": steps, "folder": os.path.dirname(made["files"][0])})
             items += made["view"]
         if failed and not items:
-            raise RuntimeError("every video failed:\n" + "\n".join(failed))
+            raise RuntimeError("Every file failed:\n" + "\n".join(failed))
         if failed:
-            LOG.warning("[H3 depth] %d of %d videos failed:\n%s", len(failed), len(files), "\n".join(failed))
-        return {"ui": {"images": items, "animated": (True,)}}
+            LOG.warning("[H3 depth] %d of %d files failed:\n%s", len(failed), len(files), "\n".join(failed))
+        _moving = any(not images.is_image(x["filename"]) for x in items)
+        return {"ui": {"images": items, **({"animated": (True,)} if _moving else {})}}
 
     def _one(self, path, info, uid, *, start_time, end_time, long_side, window_frames, motion_detail, depth_2x, save_depth,
              save_compare, save_preview, save_png, stereo, stereo_layout, strength, convergence, save_to, output_folder,
@@ -457,7 +465,11 @@ class H3DepthApp:
         if width and height:
             video["size"] = [max(32, round(width / 32) * 32), max(32, round(height / 32) * 32)]
         W, H = video.get("size") or processing_size(video["width"], video["height"], long_side)
-        n, cost = max(1, video.get("frames_est", 0)), {"high": 1.9, "max": 3.4, "auto": 1.3}.get(motion_detail, 1)
+        still = bool(video.get("still"))
+        if still:                                                       # nothing moves; 22 frames are the shortest clip the model takes
+            motion_detail, debug_overlay, save_depth, save_png = "normal", False, save_depth or save_png, False
+            debug.discard("latents")
+        n, cost = max(1, video.get("frames_est", 0)), 22 if still else {"high": 1.9, "max": 3.4, "auto": 1.3}.get(motion_detail, 1)
         size, (w3, h3) = W * H / 1e6 * n, export3d.output_size(video, stereo_long_side)
         same = self.model is not None and self.model[0] == (unet_name, lora_name, vae_name, depth_head, fast_decoder)
         out = size * (4 if depth_2x else 1)
@@ -466,9 +478,9 @@ class H3DepthApp:
             ("Loading the models", 0 if same else 1, True), ("Depth", size * cost, True), ("2x pass", out, depth_2x),
             ("Measuring the shots", n, wants_auto), ("Saving depth", out, save_depth), ("Saving frames", out, save_png),
             ("Saving side by side", out, save_compare),
-            ("Saving depth video", out, save_preview or not (save_compare or STEREO[stereo])),
+            ("Saving 8-bit depth" if still else "Saving depth video", out, save_preview or not (still or save_compare or STEREO[stereo])),
             (three, w3 * h3 / 1e6 * n, STEREO[stereo])) if on], n,
-            {"size": [W, H], "scale": 2 if depth_2x else 1, "window": window_frames, "overlap": _frames_of(context),
+            {"size": [W, H], "scale": 2 if depth_2x else 1, "still": still, "window": window_frames, "overlap": _frames_of(context),
              "motion": motion_detail, "three": [w3, h3] if STEREO[stereo] else None, "folder": d, "free": shutil.disk_usage(d).free}, cost)
         run.begin("Loading the models")
         pipe = self._pipe(unet_name, lora_name, vae_name, depth_head, depth_2x, fast_decoder)
@@ -498,7 +510,7 @@ class H3DepthApp:
                                             stereo=export3d.StereoDebug(debug, auto, strength, convergence, depth["height"]))
             if save_preview:
                 view += export3d.save_depth(depth, "preview", base + "_depth", invert, audio,
-                                            progress=bar("Saving depth video"))
+                                            progress=bar("Saving 8-bit depth" if still else "Saving depth video"))
             if STEREO[stereo]:
                 view += export3d.save_3d(
                     depth, STEREO[stereo], base, cross_eyed=stereo_layout == "cross-eyed", strength=strength,
@@ -506,7 +518,7 @@ class H3DepthApp:
                     dilate_in=0, long_side=stereo_long_side, inpaint_path=inpaint, inpaint_size=inpaint_size, crf=crf,
                     use_audio=audio, progress=bar(three), sidecar=False, auto=auto, debug=debug)
             files += view
-            shown = view
+            shown = view = view or (files[:1] if still else [])          # a picture's 16-bit depth can be shown as it is
             if not shown:                                               # only .mkv / PNG picked: still show something
                 t = os.path.join(folder_paths.get_temp_directory(), "h3_depth", f"view_{uuid.uuid4().hex[:8]}")
                 shown = export3d.save_depth(depth, "preview", t, invert, audio, progress=bar("Saving depth video"))

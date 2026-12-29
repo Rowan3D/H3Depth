@@ -23,12 +23,14 @@ import os
 import re
 from fractions import Fraction
 
+import numpy as np
+import psutil
 import torch
 
 import comfy.utils
 import folder_paths
 
-from . import export3d, long_video, safety, video_io
+from . import export3d, images, long_video, safety, video_io
 from .auto3d import CLIP_FILE, MODES, SOD_FILE, STABILITY, model_path
 from .fast_decoder import load_vae, why_not
 
@@ -207,6 +209,8 @@ def _ui_video(paths, sub):
     ui = {"text": text}
     if vids:
         ui |= {"images": vids, "animated": (True,)}
+    elif len(paths) == 1 and paths[0].endswith(".png") and os.path.isfile(paths[0]):                       # a picture's result
+        ui["images"] = [{"filename": os.path.basename(paths[0]), "subfolder": sub, "type": "output"}]
     return ui
 
 
@@ -398,7 +402,7 @@ class H3LoadVideo:
             return "Pick or upload a video first."
         try:
             p = cls._path(video, path_override)
-            if not p.lower().endswith(VIDEO_EXT) or not os.path.isfile(p):
+            if not (p.lower().endswith(VIDEO_EXT) or images.is_image(p)) or not os.path.isfile(p):
                 return f"video not found: {p}"
             cls._range(start_time, end_time)
         except ValueError as e:
@@ -407,6 +411,9 @@ class H3LoadVideo:
 
     def load(self, video, start_time, end_time, frame_rate, path_override=""):
         path = self._path(video, path_override)
+        if images.is_still(path):
+            src = images.source(path)
+            return {"ui": {"text": [f"{os.path.basename(path)}: {src['width']}x{src['height']}, a picture"]}, "result": (src,)}
         info = video_io.probe(path)
         resample = frame_rate.startswith("24")
         fps = Fraction(24) if resample else info["fps"]
@@ -432,7 +439,53 @@ class H3LoadVideo:
         return {"ui": ui, "result": (src,)}
 
 
+class H3LoadImage:
+    @classmethod
+    def INPUT_TYPES(cls):
+        d = folder_paths.get_input_directory()
+        files = sorted(f for f in os.listdir(d) if os.path.isfile(os.path.join(d, f)) and images.is_image(f))
+        return {"required": {"image": (files, {"image_upload": True})},
+                "optional": {"path_override": ("STRING", {"default": "", "tooltip": "A full path to a picture anywhere (instead of "
+                                                                                    "the input folder)."})}}
+
+    RETURN_TYPES = ("H3_VIDEO",)
+    RETURN_NAMES = ("video",)
+    FUNCTION = "load"
+    CATEGORY = "H3 depth"
+    DESCRIPTION = ("A picture for H3 Video Depth (long), in place of H3 Load Video. H3 Save Depth and H3 Save 3D then save pictures "
+                   "(.png) too.")
+
+    @classmethod
+    def IS_CHANGED(cls, image, path_override=""):
+        p = H3LoadVideo._path(image, path_override)
+        return f"{p}|{os.path.getmtime(p) if os.path.isfile(p) else 0}"
+
+    @classmethod
+    def VALIDATE_INPUTS(cls, image, path_override=""):
+        if not (image or path_override.strip()):
+            return "Pick or upload a picture first."
+        try:
+            p = H3LoadVideo._path(image, path_override)
+        except ValueError as e:
+            return str(e)
+        return True if images.is_image(p) and os.path.isfile(p) else f"picture not found: {p}"
+
+    def load(self, image, path_override=""):
+        path = H3LoadVideo._path(image, path_override)
+        if not images.is_still(path):
+            raise ValueError(f"{os.path.basename(path)} moves. Use H3 Load Video for it.")
+        return (images.source(path),)
+
+
 # ---------------------------------------------------------------------------------------------------- the depth
+def _as_video(path):
+    try:
+        from comfy_api.input_impl import VideoFromFile
+        return VideoFromFile(path)
+    except ImportError:                                                 # an older ComfyUI; the other output still works
+        return None
+
+
 class H3VideoDepth:
     @classmethod
     def INPUT_TYPES(cls):
@@ -467,8 +520,10 @@ class H3VideoDepth:
                                             "stays at 4 more (faster). The run's message shows how the frames were split."}),
         }, "hidden": {"unique_id": "UNIQUE_ID"}}
 
-    RETURN_TYPES = ("H3_DEPTH",)
-    RETURN_NAMES = ("depth",)
+    RETURN_TYPES = ("H3_DEPTH", "VIDEO")
+    RETURN_NAMES = ("depth", "depth_video")
+    OUTPUT_TOOLTIPS = ("For H3 Save Depth, H3 Save 3D and H3 Depth to Images.",
+                       "The 16-bit depth as a normal ComfyUI video, without sound, for any node that takes VIDEO.")
     FUNCTION = "run"
     CATEGORY = "H3 depth"
     DESCRIPTION = ("Depth of a whole video with the H3 depth LoRA (1 step), window by window; each window starts with "
@@ -493,13 +548,56 @@ class H3VideoDepth:
         used = res["packing"]["per_latent"]
         split = ", ".join(f"{100 * used[k] / max(1, sum(used.values())):.0f}% at {k}" for k in (4, 2, 1) if k in used)
         two = res.get("scale", 1) == 2
-        msg = (f"{res['frames']} frames {res['width']}x{res['height']}"
+        msg = (("a picture, " if video.get("still") else f"{res['frames']} frames ") + f"{res['width']}x{res['height']}"
                + (f" (2x of {res['processing'][0]}x{res['processing'][1]})" if two else "")
                + f", {res['windows']} windows, {res['seconds']} s "
                f"(guide encode {t.get('encode_s', 0)} s, sampling {t.get('sample_s', 0)} s, decode {t.get('decode_s', 0)} s"
-               + (f", incl. 2x" if two else "") + "); "
-               f"frames per latent: {split} ({res['packing']['cost']}x the frames)")
-        return {"ui": {"text": [msg]}, "result": (res,)}
+               + (f", incl. 2x" if two else "") + ")"
+               + (f"; frames per latent: {split} ({res['packing']['cost']}x the frames)" if split else ""))
+        return {"ui": {"text": [msg]}, "result": (res, _as_video(res["path"]))}
+
+
+class H3DepthToImages:
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {
+            "depth": ("H3_DEPTH",),
+            "invert": ("BOOLEAN", {"default": False, "tooltip": "Off: near is bright. On: near is dark."}),
+            "start_frame": ("INT", {"default": 0, "min": 0, "max": 10_000_000, "tooltip": "The first frame to give out."}),
+            "max_frames": ("INT", {"default": 0, "min": 0, "max": 10_000_000,
+                                   "tooltip": "0 = all of them. Images are held in memory: 100 frames at 1280 x 736 take 1.1 GB."}),
+        }}
+
+    RETURN_TYPES = ("IMAGE", "FLOAT")
+    RETURN_NAMES = ("images", "fps")
+    FUNCTION = "convert"
+    CATEGORY = "H3 depth"
+    DESCRIPTION = ("The depth as normal ComfyUI images, for any node that takes IMAGE: ControlNet, Video Combine, Save Image and so "
+                   "on. Keeps the 16-bit steps.")
+
+    def convert(self, depth, invert=False, start_frame=0, max_frames=0):
+        w, h, total = depth["width"], depth["height"], depth["frames"]
+        n = total - start_frame
+        if n <= 0:
+            raise ValueError(f"start_frame is {start_frame}, but the depth has {total} frames.")
+        n = min(n, max_frames) if max_frames else n
+        need, free = n * h * w * 12, psutil.virtual_memory().available
+        if need > 0.9 * free:
+            raise ValueError(f"{n} frames as images need {need / 1e9:.0f} GB of memory and {free / 1e9:.0f} GB is free. Set max_frames, "
+                             "or use the depth_video output of H3 Video Depth.")
+        out, got = torch.empty((n, h, w, 3), dtype=torch.float32), 0
+        with export3d._depth_reader(depth) as r:
+            for i in range(start_frame + n):
+                d = r.read()
+                if d is None:
+                    break
+                if i >= start_frame:
+                    f = torch.from_numpy(d.astype(np.float32)) / 65535.0
+                    out[got] = (1.0 - f if invert else f)[..., None]
+                    got += 1
+        if not got:
+            raise RuntimeError("The depth file has no frames.")
+        return (out[:got], float(Fraction(depth["fps"])))
 
 
 # ------------------------------------------------------------------------------------------------------ the saves
@@ -631,8 +729,9 @@ class H3Save3D:
         return {"ui": _ui_video(files, sub)}
 
 
-NODE_CLASS_MAPPINGS = {"H3DepthModelLoader": H3DepthModelLoader, "H3LoadVideo": H3LoadVideo,
-                       "H3VideoDepth": H3VideoDepth, "H3SaveDepthVideo": H3SaveDepth, "H3Save3D": H3Save3D}
+NODE_CLASS_MAPPINGS = {"H3DepthModelLoader": H3DepthModelLoader, "H3LoadVideo": H3LoadVideo, "H3LoadImage": H3LoadImage,
+                       "H3VideoDepth": H3VideoDepth, "H3DepthToImages": H3DepthToImages, "H3SaveDepthVideo": H3SaveDepth, "H3Save3D": H3Save3D}
 NODE_DISPLAY_NAME_MAPPINGS = {"H3DepthModelLoader": "H3 Depth Model Loader", "H3LoadVideo": "H3 Load Video",
-                              "H3VideoDepth": "H3 Video Depth (long)", "H3SaveDepthVideo": "H3 Save Depth",
+                              "H3LoadImage": "H3 Load Image",
+                              "H3VideoDepth": "H3 Video Depth (long)", "H3DepthToImages": "H3 Depth to Images", "H3SaveDepthVideo": "H3 Save Depth",
                               "H3Save3D": "H3 Save 3D"}

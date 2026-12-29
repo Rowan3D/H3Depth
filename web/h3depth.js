@@ -7,6 +7,8 @@ import { api } from "../../scripts/api.js";
 
 const TYPE = "H3DepthApp";
 const VIDEO = /\.(mp4|mov|mkv|webm|avi|m4v|mpg|mpeg|ts|wmv|flv|m2ts)$/i;
+const PICTURE = /\.(png|apng|jpe?g|jpe|jfif|webp|avif|bmp|dib|tiff?|gif|tga|jp2|j2k|jpx|jxl|psd|dds|qoi|pcx|p[pgbn]m|sgi|dpx|hei[cf]|hif|exr|hdr|pfm|rgbe)$/i;
+const takes = (f) => VIDEO.test(f) || PICTURE.test(f);
 const SAVE = { comfy: "ComfyUI output", video: "next to the video", other: "another folder" };
 const NICE = { "24 (as trained)": "24 fps", source: "Same as video", follow: "Follows the shot", "per shot": "One value per shot",
   "never jumps": "Never jumps at cuts", low: "Low", medium: "Medium", high: "High", "very high": "Very high" };
@@ -37,6 +39,7 @@ function h(tag, props = {}, ...kids) {
   return e;
 }
 const ICONS = {
+  image: "M4 4h16v16H4zM4 16l5-5 4 4 3-3 4 4M15 8.5h.01",
   film: "M4 4h16v16H4zM8 4v16M16 4v16M4 9h4M4 15h4M16 9h4M16 15h4",
   folder: "M3 6h6l2 2h10v11H3z",
   x: "M6 6l12 12M18 6L6 18",
@@ -69,6 +72,7 @@ const parent = (p) => p.replace(/[\\/][^\\/]*$/, "");
 const LICENCE = "https://huggingface.co/Rowan3D/H3Depth/blob/main/LICENSE";
 const gb = (b) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(b / 1e6))} MB`);
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+const kind = (l) => (!l.length || !l.some((v) => v.still) ? "video" : l.every((v) => v.still) ? "picture" : "file");   // what a list holds
 function clock(s) {
   s = Math.max(0, Math.round(s));
   const m = Math.floor(s / 60), r = String(s % 60).padStart(2, "0");
@@ -94,6 +98,10 @@ const RESULT = [[/_compare\.\w+$/, "Side by side"], [/_3D\w*\.\w+$/, "3D"], [/_d
 const resultName = (f) => RESULT.find(([r]) => r.test(f))?.[1] || "Depth";
 const eyesOf = (f) => ({ RLF: "cross-eyed", LRF: "parallel" })[/(?:^|[^a-z0-9])(RLF|LRF)(?![a-z0-9])/i.exec(f)?.[1].toUpperCase()] || null;
 const title = (f) => f.replace(/\.\w+$/, "").replace(/_H3depth_\d+_3D_(RLF|LRF).*$/i, "") || f;       // the name of the video it was made from
+function saved3(l) {
+  const p = l.filter((x) => PICTURE.test(x.name)).length, v = l.length - p;
+  return [v || !p ? plural(v, "3D video") : "", p ? plural(p, v ? "picture" : "3D picture") : ""].filter(Boolean).join(", ");
+}
 const EYES = { "cross-eyed": "Cross-eyed", parallel: "Parallel" };
 const calm = (s) => (s < 60 ? Math.max(5, Math.round(s / 5) * 5) : s < 600 ? Math.round(s / 10) * 10 : Math.round(s / 60) * 60);   // an estimate, not a stopwatch
 function span(s) {                           // a length in words: no guessing whether 5:12 is minutes or hours
@@ -148,7 +156,7 @@ function browse(mode, start, heading) {
     const whole = h("button", { type: "button", onclick: () => close([at.path]) });
     const some = h("button", { type: "button", onclick: () => close([...picked]) });
     const dlg = h("dialog", { class: "h3d h3d-dialog", oncancel: () => close(null), onkeydown: (e) => e.stopPropagation() },
-      h("header", {}, h("h2", {}, heading || (mode === "folder" ? "Choose where to save" : "Add videos")),
+      h("header", {}, h("h2", {}, heading || (mode === "folder" ? "Choose where to save" : "Add videos or pictures")),
         h("button", { type: "button", class: "h3d-icon", title: "Close", onclick: () => close(null) }, icon("x"))),
       h("div", { class: "h3d-path" }, up, path),
       h("div", { class: "h3d-browse" }, places, list),
@@ -159,7 +167,7 @@ function browse(mode, start, heading) {
       resolve(v);
     }
     function buttons() {
-      const n = at ? at.videos.length : 0;
+      const only = at ? at.videos.filter((v) => !v.still) : [], n = at ? only.length || at.videos.length : 0;     // a folder's videos, else its pictures
       if (mode === "folder") {
         whole.className = "h3d-main";
         whole.textContent = heading ? "Show this folder" : "Save here";
@@ -168,7 +176,7 @@ function browse(mode, start, heading) {
       }
       whole.textContent = n ? `Add this folder (${n})` : "Add this folder";
       whole.disabled = !n;
-      some.textContent = picked.size ? `Add ${plural(picked.size, "video")}` : "Add selected";
+      some.textContent = picked.size ? `Add ${plural(picked.size, kind(at.videos.filter((v) => picked.has(v.path))))}` : "Add selected";
       some.disabled = !picked.size;
       some.classList.toggle("h3d-main", !!picked.size);
       whole.classList.toggle("h3d-main", !!n && !picked.size);
@@ -192,11 +200,11 @@ function browse(mode, start, heading) {
       list.replaceChildren(
         ...at.folders.map((f) => h("button", { type: "button", class: "h3d-file", onclick: () => go(f.path) },
           icon("folder"), h("span", {}, f.name), icon("chevron"))),
-        ...at.videos.map((v) => mode === "folder" ? h("div", { class: "h3d-file h3d-dim" }, icon("film"), h("span", {}, v.name)) :
+        ...at.videos.map((v) => mode === "folder" ? h("div", { class: "h3d-file h3d-dim" }, icon(v.still ? "image" : "film"), h("span", {}, v.name)) :
           h("label", { class: "h3d-file" }, h("input", { type: "checkbox",
             onchange: (e) => { e.target.checked ? picked.add(v.path) : picked.delete(v.path); buttons(); } }),
           h("span", {}, v.name), h("small", {}, `${(v.size / 1048576).toFixed(v.size < 1e7 ? 1 : 0)} MB`))));
-      if (!list.childElementCount) list.append(h("p", { class: "h3d-hint" }, "No folders or videos here."));
+      if (!list.childElementCount) list.append(h("p", { class: "h3d-hint" }, "No folders, videos or pictures here."));
       list.scrollTop = 0;
       buttons();
     }
@@ -210,15 +218,16 @@ function browse(mode, start, heading) {
 // ------------------------------------------------------------------------------------------------ dropped files
 function readDrop(dt) {                      // must run inside the drop event: the browser empties it afterwards
   return [...dt.items].filter((i) => i.kind === "file").map((i) => ({ entry: i.webkitGetAsEntry?.(), file: i.getAsFile() }))
-    .filter((d) => d.entry?.isDirectory || (d.file && VIDEO.test(d.file.name)));
+    .filter((d) => d.entry?.isDirectory || (d.file && takes(d.file.name)));
 }
 async function children(dir) {
   const rd = dir.createReader(), out = [];
   for (;;) {
     const part = await new Promise((ok, no) => rd.readEntries(ok, no));
     if (!part.length) break;
-    out.push(...part.filter((e) => e.isFile && VIDEO.test(e.name)));
+    out.push(...part.filter((e) => e.isFile && takes(e.name)));
   }
+  if (out.some((e) => VIDEO.test(e.name))) out.splice(0, Infinity, ...out.filter((e) => VIDEO.test(e.name)));      // as on the server
   return Promise.all(out.map((e) => new Promise((ok, no) => e.file(ok, no))));
 }
 
@@ -424,6 +433,8 @@ class Panel {
   }
 
   // ---- the resolution: the node keeps a longest side (the video's own shape) or, unlocked, an exact width and height
+  // a picture is worked on as the shortest clip there is, whatever "Frames at once" says
+  frames1() { return this.current?.still ? 22 : this.get("window_frames"); }
   shape() { const v = this.current || this.videos.find((x) => x.width); return v?.width ? [v.width, v.height] : [16, 9]; }
   get cap() { return this.get("max_side") ? Math.max(256, this.get("max_side")) : Infinity; }     // the size limit
   sizeOf(w, h) {
@@ -488,6 +499,7 @@ class Panel {
     const files = card("Files to save", h("div", { class: "h3d-pairs" },
       this.toggle("save_compare", "Side by side", "With the video, .mp4"), this.toggle("save_depth", "16-bit depth", "Lossless, .mkv"),
       this.toggle("save_preview", "Depth video", "8-bit, .mp4"), this.toggle("save_png", "PNG frames", "16-bit")),
+      h("p", { class: "h3d-hint" }, "Pictures are always saved as .png."),
       this.choice("frame_rate", "Frame rate", "24 fps is quicker for 50 or 60 fps videos"),
       h("div", { class: "h3d-pairs" }, this.toggle("audio", "Keep the sound"), this.toggle("invert", "Invert depth", "Near = dark")));
     this.dest = h("small", { class: "h3d-hint h3d-dest" });
@@ -582,7 +594,7 @@ class Panel {
   get current() { return this.videos.find((v) => v.path === this.sel); }
   range(v = this.current) {                  // [start, end] in seconds
     const d = v?.duration || 0, r = v?.range || this.common();
-    if (!r) return [0, d];
+    if (!r || v?.still) return [0, d];
     const e = clamp(r[1] ?? d, 0, d || Infinity), s = clamp(r[0], 0, Math.max(0, e - 0.1));
     return [s, e];
   }
@@ -659,7 +671,7 @@ class Panel {
     this.partNote = h("span", { class: "h3d-hint" });
     this.toAll = h("button", { type: "button", class: "h3d-quiet", title: "Use the same start and end for every video", onclick: () => {
       const r = this.whole() ? [0, null] : this.current.range || this.common();
-      for (const v of this.videos) v.range = [r[0] < (v.duration || Infinity) - 0.25 ? r[0] : 0, r[1] && r[1] < v.duration ? r[1] : null];
+      for (const v of this.videos) if (!v.still) v.range = [r[0] < (v.duration || Infinity) - 0.25 ? r[0] : 0, r[1] && r[1] < v.duration ? r[1] : null];
       this.commit();
     } }, "Use on all videos");
     const mark = (k, text) => h("button", { type: "button", title: `Set the ${k ? "end" : "start"} to where the player is`, onclick: () => {
@@ -690,6 +702,7 @@ class Panel {
   }
   play() {
     if (this.tab !== "source") this.show("source");
+    if (this.current?.still) return;
     if (!this.video.paused) return this.video.pause();
     const [s, e] = this.range(), t = this.video.currentTime;
     if (t < s - 0.05 || t >= e - 0.08) this.video.currentTime = s;
@@ -760,6 +773,7 @@ class Panel {
   async fallback() {                         // a format the browser can't play: watch a small copy instead
     const v = this.current;
     if (!v || !this.video.getAttribute("src")) return;
+    if (v.still) return this.stageNote("Can't show this picture.");
     if (this.proxied) return this.stageNote("Can't show this video, but it may still process.");
     this.proxied = true;
     this.stageNote("Making a copy your browser can play");
@@ -780,14 +794,18 @@ class Panel {
     this.player.hidden = typeof tab !== "number" && !own;
     if (tab === "live" && this.live.src !== r.preview) this.live.src = r.preview;
     if (typeof tab === "number" || own) {
-      const f = own ? { filename: own.name } : res[tab], url = api.apiURL(own ? `/h3depth/video?path=${encodeURIComponent(own.path)}` :
+      const f = own ? { filename: own.name } : res[tab], pic = PICTURE.test(f.filename), disk = own ? own.path : pic && (r.files || []).find((x) => base(x) === f.filename);
+      const url = api.apiURL(disk ? `/h3depth/video?path=${encodeURIComponent(disk)}` :
         `/view?filename=${encodeURIComponent(f.filename)}&subfolder=${encodeURIComponent(f.subfolder)}&type=${f.type}`);
+      this.playBtn2.hidden = this.muteBtn2.hidden = this.clock2.hidden = pic;
+      this.seek2.style.visibility = pic ? "hidden" : "";                 // keeps its room
+      this.pic = pic;
       if (this.result.getAttribute("src") !== url) this.result.src = url;
       this.eyesShown(f, own || r);
     } else if (this.result.getAttribute("src")) { this.result.removeAttribute("src"); this.result.load(); }
     this.empty.hidden = !!this.videos.length || !!own;
     this.timeline.hidden = !this.current?.duration || typeof tab === "number" || !!own;
-    const all = [["source", "Video"], ...(r?.preview && r.state === "running" ? [["live", "Live depth"]] : []), ...res.map((f, i) => {
+    const all = [["source", this.current?.still ? "Picture" : "Video"], ...(r?.preview && r.state === "running" ? [["live", "Live depth"]] : []), ...res.map((f, i) => {
       const eyes = eyesOf(f.filename), both = eyes && res.filter((x) => eyesOf(x.filename)).length > 1;
       return [i, both ? `3D ${EYES[eyes].toLowerCase()}` : resultName(f.filename)];
     }), ...(this.saved ? [["saved", "Saved 3D"]] : [])];
@@ -847,13 +865,14 @@ class Panel {
     const running = [...runs.values()].some((x) => x.state === "running" || x.state === "queued");
     const flat = this.tab === "source" && url && !(this.follow && running) && !(r?.view || []).some((f) => eyesOf(f.filename));
     if (!url || !(eyes || flat)) return;
-    const says = eyes ? `On the monitor: ${title(name)}` : "On the monitor: not a 3D video, so it looks flat";
+    const says = eyes ? `On the monitor: ${title(name)}` : `On the monitor: not a 3D ${PICTURE.test(name) ? "picture" : "video"}, so it looks flat`;
     if (mon.says !== says) { mon.says = says; this.render(); }
     try {
       await call("monitor/show", { url, eyes, t: v.currentTime || 0, playing: !v.paused, sent: Date.now() });
     } catch { /* the next second tries again */ }
   }
-  playResult() { if (this.result.paused) this.result.play().catch(() => {}); else this.result.pause(); }
+  begin() { if (!this.pic) this.result.play().catch(() => {}); }
+  playResult() { if (this.result.paused) this.begin(); else this.result.pause(); }
   fullscreen() { if (document.fullscreenElement) document.exitFullscreen(); else this.player.requestFullscreen?.().catch(() => {}); }
   resultBar() {
     const v = this.result, p = !v.paused;
@@ -928,11 +947,11 @@ class Panel {
     } catch (e) { got = { folders: folder ? [folder] : [], items: [], error: e.message }; }
     if (ticket !== this.sTicket) return;
     const { folders, items } = got, one = folders.length === 1 && folders[0];
-    this.put(this.sHead, [h("h3", {}, plural(items.length, "3D video")),
+    this.put(this.sHead, [h("h3", {}, saved3(items)),
       folder ? h("button", { type: "button", class: "h3d-quiet", onclick: () => go("") }, "Back to the save folder") : null,
       one ? h("button", { type: "button", class: "h3d-icon", title: `Open ${one}`, onclick: () => call("open", { path: one }).catch(() => {}) }, icon("folder")) : null,
-      h("button", { type: "button", onclick: async () => { const p = await browse("folder", one || undefined, "Look for 3D videos in"); if (p) go(Array.isArray(p) ? p[0] : p); }, title: one || null }, "Choose folder")].filter(Boolean));
-    this.sNote.textContent = got.error || [one || (folders.length ? "The folders of your videos" : "Results are saved next to each video. Add a video, or choose a folder."),
+      h("button", { type: "button", onclick: async () => { const p = await browse("folder", one || undefined, "Look for 3D videos and pictures in"); if (p) go(Array.isArray(p) ? p[0] : p); }, title: one || null }, "Choose folder")].filter(Boolean));
+    this.sNote.textContent = got.error || [one || (folders.length ? "The folders of your files" : "Results are saved next to each file. Add one, or choose a folder."),
       got.more ? "There is more below this folder. Choose a smaller one to see everything." : ""].filter(Boolean).join("\n");
     const sign = JSON.stringify(items);
     if (sign === this.sSign) return;         // nothing new: keep the pictures and the scroll position
@@ -953,7 +972,7 @@ class Panel {
     this.follow = false;                     // a running batch doesn't take the player away
     if (this.saved?.path !== x.path) this.saved = { ...x, view: this.sItems.filter((y) => parent(y.path) === parent(x.path)).map((y) => ({ filename: y.name })) };
     this.show("saved");
-    this.result.play().catch(() => {});
+    this.begin();
   }
 
   // ---- the Progress tab
@@ -994,7 +1013,7 @@ class Panel {
     const waiting = is("queued"), fact = (k, x) => (x == null || x === "" ? [] : [h("div", {}, h("dt", {}, k), h("dd", {}, x))]);
     if (!r) {
       this.put(this.pNow, [h("h3", {}, waiting ? "Waiting for ComfyUI" : "Nothing running"), h("p", { class: "h3d-hint" }, waiting ?
-        `${plural(waiting, "video")} in the queue.` : this.videos.length ? "Press Run to start." : "Add a video, then press Run.")]);
+        `${plural(waiting, kind(this.videos))} in the queue.` : this.videos.length ? "Press Run to start." : "Add a video or picture, then press Run.")]);
       this.pSteps.hidden = this.pMore.hidden = true;
       return;
     }
@@ -1008,10 +1027,10 @@ class Panel {
         fact("Frames", r.total > 1 ? `${r.done} of ${r.total}` : ""), fact("Speed", r.fps && r.done ? `${r.fps < 10 ? r.fps.toFixed(1) : Math.round(r.fps)} fps` : "")));
     } else kids.push(h("p", { class: r.state === "done" ? "h3d-good" : "h3d-bad" }, r.state === "done" ? `Done in ${lasted(r.seconds)}` : r.state === "failed" ? `Failed: ${r.error}` : "Stopped"));
     if (n > 1 && (run || r.batch === batch)) {                             // the whole batch, from the length of what waits and the speed of this one
-      const long = (x) => { const [a, b] = this.range(x); return b - a; }, rate = run && now.left != null ? (now.el + now.left) / Math.max(0.1, long(v)) : null;
+      const long = (x) => { const [a, b] = this.range(x); return x.still ? 1 : b - a; }, rate = run && now.left != null ? (now.el + now.left) / Math.max(0.1, long(v)) : null;
       const rest = this.videos.filter((x) => runs.get(x.path)?.state === "queued").reduce((t, x) => t + long(x), 0);
       const left = rate == null ? null : now.left + rest * rate;
-      kids.push(h("div", { class: "h3d-batch" }, h("b", {}, `${is("done")} of ${n} videos done${is("failed") ? `, ${is("failed")} failed` : ""}`),
+      kids.push(h("div", { class: "h3d-batch" }, h("b", {}, `${is("done")} of ${n} ${kind(this.videos)}s done${is("failed") ? `, ${is("failed")} failed` : ""}`),
         waiting && left != null ? h("span", {}, `all ready around ${until(left)}`) : ""));
     }
     this.put(this.pNow, kids);
@@ -1023,8 +1042,8 @@ class Panel {
     }));
     const a = r.about, t = r.timing, u = r.used, sum = u && Object.values(u).reduce((x, y) => x + y, 0), sharp = sum ? 1 - (u[4] || 0) / sum : 0;
     this.pMore.hidden = !a;
-    if (a) this.put(this.pFacts, [...fact("Depth size", `${a.size[0] * a.scale} × ${a.size[1] * a.scale}`), ...fact("3D size", a.three ? `${a.three[0]} × ${a.three[1]} per eye` : ""), ...fact("Frames at once", `${a.window}, ${a.overlap} overlap`),
-      ...fact("Fast motion", a.motion === "auto" ? (sum ? `Auto, ${Math.round(sharp * 100)}% extra sharp` : "Auto") : a.motion[0].toUpperCase() + a.motion.slice(1)),
+    if (a) this.put(this.pFacts, [...fact("Depth size", `${a.size[0] * a.scale} × ${a.size[1] * a.scale}`), ...fact("3D size", a.three ? `${a.three[0]} × ${a.three[1]} per eye` : ""), ...fact("Frames at once", a.still ? "" : `${a.window}, ${a.overlap} overlap`),
+      ...fact("Fast motion", a.still ? "" : a.motion === "auto" ? (sum ? `Auto, ${Math.round(sharp * 100)}% extra sharp` : "Auto") : a.motion[0].toUpperCase() + a.motion.slice(1)),
       ...fact("Last part took", r.last_s ? took(r.last_s) : ""), ...fact("Encoding", t?.encode_s ? took(t.encode_s) : ""),
       ...fact("Depth model", t?.sample_s ? took(t.sample_s) : ""), ...fact("Decoding", t?.decode_s ? took(t.decode_s) : ""),
       ...fact("Saving in", h("span", {}, a.folder.split(/(?<=[\\/])/).flatMap((x) => [x, h("wbr")]))), ...fact("Free space there", gb(a.free))]);
@@ -1060,7 +1079,7 @@ class Panel {
     for (const b of this.presets.children) b.setAttribute("aria-pressed", String(!free && b.textContent === String(Math.min(this.get("long_side"), this.cap))));
     const shapes = new Set(this.videos.filter((v) => v.width).map((v) => (v.width / v.height).toFixed(2)));
     this.sizeNote.textContent = free ? "Every video is stretched to exactly this size." : shapes.size > 1 ?
-      `Every video keeps its shape, longest side ${Math.min(this.get("long_side"), this.cap)}.` : have ? "" : "Follows the shape of the video.";
+      `Every file keeps its shape, longest side ${Math.min(this.get("long_side"), this.cap)}.` : have ? "" : "Follows the shape of the video.";
     const shape = this.shape(), big = this.videos.filter((v) => v.width && Math.max(v.width, v.height) > this.cap).length, mine = this.current?.width, three3 = this.size3(...shape);
     const cut = this.cap / Math.max(...shape), less = shape.map((x) => 2 * Math.round((x * cut) / 2));
     this.limitNote.textContent = this.cap === Infinity ? (this.get("stereo") === "off" ? "" : "3D is made at the video's full size, which is slow for 4K.") :
@@ -1071,12 +1090,12 @@ class Panel {
     this.x2.input.disabled = !!no2 && !get2 && !this.get("depth_2x");
     this.x2.hint.textContent = no2 ? (get2 ? `Needs one more small file (${gb(get2.size)})` : "Needs h3_depth_head_2x_d10 in models/depth_heads") : `Saves the depth at ${W * 2} × ${H * 2}, one more pass`;
     // memory: nothing is changed by itself, the button does it
-    const n = this.get("window_frames"), load = (W * H * n) / BUDGET, o = this.w("window_frames").options;
+    const n = this.frames1(), load = (W * H * n) / BUDGET, o = this.w("window_frames").options;
     const fits = Math.max(o.min, o.min + 17 * Math.floor((BUDGET / (W * H) - o.min) / 17));
     this.memory.hidden = load <= 1.03;
     if (load > 1.03) this.memory.replaceChildren(h("span", {}, `Needs about ${load < 10 ? load.toFixed(1) : Math.round(load)}x the memory of 1280 × 736 with 124 frames, which fits 16 GB.`),
       fits < n ? h("button", { type: "button", onclick: () => this.set("window_frames", fits) }, `Use ${fits} frames`) : "");
-    this.framesHint.textContent = `${(n / 24).toFixed(1)} s of video`;
+    this.framesHint.textContent = `${(this.get("window_frames") / 24).toFixed(1)} s of video`;
     this.sensitivity.hidden = this.get("motion_detail") !== "auto";
     this.motion.textContent = { auto: "Adds detail only where things move fast.", normal: "Fastest. Sparks or rain can come out soft.",
       high: "Sharper sparks, rain and debris. About 1.9x the time.", max: "For very fast things. About 3.4x the time." }[this.get("motion_detail")];
@@ -1234,7 +1253,7 @@ class Panel {
       if (d.file?.path && /^([a-z]:[\\/]|\/)/i.test(d.file.path)) { direct.push(d.file.path); continue; }  // desktop app
       if (d.entry?.isDirectory) {
         const kids = await children(d.entry).catch(() => []);
-        if (!kids.length) { this.errors.push(`No videos in ${name}`); continue; }
+        if (!kids.length) { this.errors.push(`No videos or pictures in ${name}`); continue; }
         ask.push({ kind: "folder", name, files: kids, children: kids.slice(0, 8).map((f) => ({ name: f.name, size: f.size })) });
       } else ask.push({ kind: "file", name, files: [d.file], size: d.file.size, mtime: d.file.lastModified });
     }
@@ -1285,15 +1304,15 @@ class Panel {
   }
   render() {
     const n = this.videos.length, all = this.videos.map((v) => runs.get(v.path)), is = (s) => all.filter((r) => r?.state === s).length;
-    const left = is("queued") + is("running"), todo = this.todo(), some = n > 1 ? plural(todo.length, "video") : "";
+    const left = is("queued") + is("running"), todo = this.todo(), some = n > 1 ? plural(todo.length, kind(todo)) : "";
     // the bar along the top (in the graph and on phones ComfyUI's own Run button is used)
     this.bar.hidden = !this.full && !left && !mon.here;
     this.put(this.bar, [mon.on && mon.says && this.full ? h("small", { class: "h3d-says", role: "status" }, mon.says) : null, mon.here ? h("button", { type: "button", class: "h3d-mon", "aria-pressed": String(mon.on), disabled: !!mon.busy,
-        title: mon.on ? "Stop 3D on the Owl3D Shift" : "Show the selected 3D video on the Owl3D Shift",
+        title: mon.on ? "Stop 3D on the Owl3D Shift" : "Show the selected 3D video or picture on the Owl3D Shift",
         onclick: () => switchMonitor(this) }, icon("screen"), mon.busy || "3D monitor") : null, left ? h("button", { type: "button", class: "h3d-stop", onclick: stopAll }, left > 1 ? "Stop all" : "Stop") : null,
         left && todo.length && this.full ? h("button", { type: "button", class: "h3d-main h3d-run", disabled: !!this.busy, title: "They run after the others, with the settings as they are now",
           onclick: () => app.queuePrompt(0, 1) }, icon("plus"), `Queue ${todo.length} more`) : null,
-        left ? null : h("button", { type: "button", class: "h3d-main h3d-run", disabled: !todo.length || !!this.busy, title: n && !todo.length ? "Tick a video to run it" : null, onclick: () => {
+        left ? null : h("button", { type: "button", class: "h3d-main h3d-run", disabled: !todo.length || !!this.busy, title: n && !todo.length ? "Tick one to run it" : null, onclick: () => {
           this.follow = !(mon.on && eyesOf(this.shot().name) && !this.result.paused);         // watching 3D: leave it on
           this.pickTab("Progress");
           app.queuePrompt(0, 1);
@@ -1302,7 +1321,7 @@ class Panel {
     // empty player: where to drop
     this.empty.classList.toggle("h3d-over", !!this.over);
     this.ui.classList.toggle("h3d-drag", !!this.over);
-    if (!this.empty.childElementCount) this.empty.append(icon("film"), h("strong", {}, "Drop videos or a folder"),
+    if (!this.empty.childElementCount) this.empty.append(icon("film"), h("strong", {}, "Drop videos, pictures or a folder"),
       h("button", { type: "button", class: "h3d-main", onclick: () => this.pick() }, "Browse"));
     this.empty.hidden = !!n || this.tab === "saved";
     this.timeline.hidden = !this.current?.duration || typeof this.tab === "number" || this.tab === "saved";     // a result has its own controls
@@ -1326,17 +1345,17 @@ class Panel {
     this.put(this.messages, kids);
     // the list
     const total = todo.reduce((s, v) => { const [a, b] = this.range(v); return s + b - a; }, 0), can = this.videos.filter((v) => !v.error && runs.get(v.path)?.state !== "running");
-    const on = can.filter((v) => v.on !== false).length, every = h("input", { type: "checkbox", class: "h3d-tick", "aria-label": "Tick every video", "data-on": `${on} of ${can.length}`,
+    const on = can.filter((v) => v.on !== false).length, every = h("input", { type: "checkbox", class: "h3d-tick", "aria-label": "Tick all", "data-on": `${on} of ${can.length}`,
       disabled: !can.length, onchange: () => this.tickAll(can, on < can.length) });
     every.checked = !!on && on === can.length;
     every.indeterminate = !!on && on < can.length;
     const old = this.videos.filter((v) => runs.get(v.path)?.state === "done" && v.on === false).length;
     this.listHead.parentElement.hidden = !n;
-    this.put(this.listHead, [n > 1 ? h("label", { class: "h3d-every", title: "Tick or untick every video" }, every) : null,
-      h("h3", {}, plural(n, "video"), h("small", {}, n === 1 ? (total ? clock(total) : "") : todo.length ? `${todo.length} to run${total ? `, ${lasted(total)}` : ""}` :
+    this.put(this.listHead, [n > 1 ? h("label", { class: "h3d-every", title: "Tick or untick all" }, every) : null,
+      h("h3", {}, plural(n, kind(this.videos)), h("small", {}, n === 1 ? (total ? clock(total) : "") : todo.length ? `${todo.length} to run${total ? `, ${lasted(total)}` : ""}` :
         left ? "" : "Tick the ones to run")),
       h("button", { type: "button", onclick: () => this.pick() }, icon("plus"), "Add"),
-      old && old < n ? h("button", { type: "button", class: "h3d-quiet", title: "Take the finished videos out of the list. The files stay.", onclick: () => this.clearDone() }, "Clear finished") : null,
+      old && old < n ? h("button", { type: "button", class: "h3d-quiet", title: "Take the finished ones out of the list. The files stay.", onclick: () => this.clearDone() }, "Clear finished") : null,
       h("button", { type: "button", class: "h3d-quiet", disabled: !!left, onclick: () => this.clear() }, "Clear")].filter(Boolean));
     const keep = new Set(this.videos.map((v) => v.path));
     for (const [k, row] of this.rows) if (!keep.has(k)) { row.el.remove(); this.rows.delete(k); }
@@ -1359,7 +1378,7 @@ class Panel {
   row(v, img) {
     const r = runs.get(v.path), pct = r?.state === "running" ? Math.floor(live(r).share * 100) : 0;
     const [s, e] = this.range(v);
-    let line = v.duration ? (this.whole(v) ? clock(v.duration) : `${tenths(s)} to ${tenths(e)}`) : "", bad = false;
+    let line = v.duration ? (this.whole(v) ? clock(v.duration) : `${tenths(s)} to ${tenths(e)}`) : v.still && v.width ? `${v.width} × ${v.height}` : "", bad = false;
     if (v.error) { line = v.error; bad = true; }
     if (r?.state === "queued") line = "Waiting";
     if (r?.state === "running") line = `${pct}%, ${r.stage[0].toLowerCase()}${r.stage.slice(1).replace("3d", "3D")}`;
@@ -1373,7 +1392,7 @@ class Panel {
       h("button", { type: "button", class: "h3d-pick", onclick: (x) => {
         if (many && (x.ctrlKey || x.metaKey || x.shiftKey)) return this.tickOne(v, x.shiftKey || !on, x.shiftKey);
         this.select(v.path, r?.state === "running" ? "live" : this.best(r), true);
-        if (mon.on && typeof this.tab === "number") this.result.play().catch(() => {});
+        if (mon.on && typeof this.tab === "number") this.begin();
       } },
         img, h("b", {}, v.name), h("small", { class: bad ? "h3d-bad" : "" }, line)),
       r?.state === "running" && h("progress", { max: 100, value: pct, "aria-label": `${v.name} progress` }),
@@ -1397,7 +1416,7 @@ class Panel {
       else if (r.state !== "running" || (r.preview && this.views.childElementCount < 2)) this.show(this.tab);
     }
     if (this.sel === path && this.tab === "live" && r.preview && this.live.src !== r.preview) this.live.src = r.preview;
-    if (watching && !this.player.hidden && this.result.src !== src) this.result.play().catch(() => {});      // made again while it played
+    if (watching && !this.player.hidden && this.result.src !== src) this.begin();      // made again while it played
     if (r.state === "done" && this.group === "Saved") this.findSaved();
     this.render();
   }
@@ -1553,14 +1572,14 @@ function hookRun() {
     const nodes = (app.rootGraph || app.graph)?._nodes?.filter((n) => n.type === TYPE && n.mode === 0) || [];
     const panel = nodes.length === 1 ? nodes[0].h3d : null;
     if (panel && !panel.videos.length && !panel.busy) {
-      panel.errors = ["Add a video or a folder first."];
+      panel.errors = ["Add a video, a picture or a folder first."];
       panel.render();
       return Promise.resolve(false);
     }
     if (!panel) return run(number, count, options);
     const go = async () => {                 // one job per video, in the list's order (reversed for "run first")
       let files = panel.todo(), ok = true;
-      panel.errors = files.length ? [] : [[...runs.values()].some(active) ? "Every ticked video is in the queue already." : "Tick a video to run it."];
+      panel.errors = files.length ? [] : [[...runs.values()].some(active) ? "Everything ticked is in the queue already." : "Tick a video or picture to run it."];
       if (files.length && ![...runs.values()].some(active)) batch++;
       for (const { path } of files) {        // the last results are still there to watch
         const { was, ...old } = runs.get(path) || {};
@@ -1600,7 +1619,7 @@ function hookDrop() {
   const over = (p) => { for (const q of panels) if (!!q.over !== (q === p)) { q.over = q === p; if (q.shown) q.render(); } };
   window.addEventListener("dragover", (e) => {
     const items = [...(e.dataTransfer?.items || [])].filter((i) => i.kind === "file");
-    const p = items.some((i) => i.type === "" || i.type.startsWith("video/")) && !document.querySelector(".h3d-dialog") && target(e);
+    const p = items.some((i) => i.type === "" || /^(video|image)\//.test(i.type)) && !document.querySelector(".h3d-dialog") && target(e);
     if (!p) return;
     e.preventDefault();
     e.stopImmediatePropagation();

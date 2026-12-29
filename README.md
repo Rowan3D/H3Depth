@@ -1,6 +1,6 @@
 # H3Depth for ComfyUI
 
-**Monocular depth estimation for video, with steady, detailed depth and automatic 3D, made with [MiniMax H3](https://huggingface.co/MiniMaxAI/MiniMax-H3).** This repo has the ComfyUI app and nodes. The models, more examples and how it was made are on Hugging Face:
+**Monocular depth estimation for videos and images, with steady, detailed depth and automatic 3D, made with [MiniMax H3](https://huggingface.co/MiniMaxAI/MiniMax-H3).** This repo has the ComfyUI app and nodes. The models, more examples and how it was made are on Hugging Face:
 
 **[Models and examples: huggingface.co/Rowan3D/H3Depth](https://huggingface.co/Rowan3D/H3Depth)**
 
@@ -10,6 +10,7 @@
 
 - **One step** per part of the video, on a 16 GB graphics card
 - **Videos of any length,** and whole folders in one go
+- **Pictures too:** JPG, PNG, WebP, AVIF, TIFF, BMP, GIF, JPEG XL, JPEG 2000, PSD, TGA, DDS, EXR, HDR and more. Depth is saved as 16-bit PNG, and 3D as PNG
 - **16-bit depth** as lossless video or PNG frames, with an optional 2x resolution pass
 - **3D video** with automatic strength and convergence for each shot
 - **Downloads its own models** from inside the app
@@ -29,7 +30,7 @@ You need an up-to-date [ComfyUI](https://github.com/comfyanonymous/ComfyUI) with
    Without git: choose **Code > Download ZIP** above and unzip it into `custom_nodes`. If you installed H3Depth from a zip before, delete `custom_nodes/h3_depth_tools` first, so it isn't loaded twice.
 2. Restart ComfyUI and open [`H3Depth.app.json`](H3Depth.app.json) from this folder. You can drag it onto ComfyUI. It opens as an app.
 3. Press **Download all** if the app says model files are missing. That is about 28 GB with everything, most of it MiniMax H3 itself.
-4. Drop in videos or a whole folder, and press **Run**.
+4. Drop in videos, pictures or a whole folder, and press **Run**.
 
 To update, run `git pull` in `custom_nodes/H3Depth` and restart ComfyUI.
 
@@ -83,22 +84,24 @@ There is no build step. Edit a file, then restart ComfyUI for the Python files o
 | [`auto3d.py`](auto3d.py) | Auto strength, auto convergence and finding cuts |
 | [`export3d.py`](export3d.py), [`rowan3d/`](rowan3d), [`rowan_inpaint.py`](rowan_inpaint.py) | Makes the 3D video and fills in the gaps |
 | [`shift3d.py`](shift3d.py), [`owl3d.ps1`](owl3d.ps1), [`web/shift.html`](web/shift.html) | The Owl3D Shift |
-| [`video_io.py`](video_io.py) | Reads and writes video |
+| [`video_io.py`](video_io.py), [`images.py`](images.py) | Reads and writes videos and pictures |
 | [`safety.py`](safety.py) | What the app may read, open and download |
 | [`vendor/`](vendor) | Parts of nunif/iw3, with their imports changed |
 
 **Prefer normal nodes to the app?** Open [`H3Depth_nodes_only.json`](H3Depth_nodes_only.json). It makes the same depth and 3D from one video at a time. The files it needs are under [Where the model files go](#where-the-model-files-go).
 
-The separate nodes are **H3 Depth Model Loader**, **H3 Load Video**, **H3 Video Depth**, **H3 Save Depth** and **H3 Save 3D**.
+For a picture, use **H3 Load Image** in place of **H3 Load Video**. To use the depth with other nodes, connect the **depth_video** output of **H3 Video Depth** to any node that takes a video, or add **H3 Depth to Images** to get normal images, for ControlNet for example.
+
+The separate nodes are **H3 Depth Model Loader**, **H3 Load Video**, **H3 Load Image**, **H3 Video Depth**, **H3 Depth to Images**, **H3 Save Depth** and **H3 Save 3D**.
 
 Found a bug or want to suggest a change? Open an issue or a pull request.
 
 ## What the app can access
 
-The app works with videos anywhere on your computer, so it can list folders and play the video files in them. To keep that private:
+The app works with videos and pictures anywhere on your computer, so it can list folders and show the video and picture files in them. To keep that private:
 
 - It only answers ComfyUI's own page in a browser on the same computer. Other websites, other computers, proxies and tunnels are refused.
-- The player, the thumbnails and the nodes only take video files, and names in a workflow can't lead outside ComfyUI's own folders.
+- The player, the thumbnails and the nodes only take video and picture files, and names in a workflow can't lead outside ComfyUI's own folders.
 - Network addresses such as `\\server\share` are refused. Give the network folder a drive letter in Windows instead.
 - Folder buttons only open folders in your file manager.
 - It downloads nothing until you click **Download**, and then only the listed model files, from Hugging Face and GitHub. Each file is checked before it is used, and model files can't run code when they are loaded.

@@ -26,7 +26,7 @@ import torch
 import torch.nn.functional as F
 from PIL import Image, ImageDraw, ImageFont
 
-from . import video_io
+from . import images, video_io
 from .rowan3d import dibr, edges
 
 LOG = logging.getLogger("h3_depth")
@@ -237,6 +237,11 @@ def save_depth(depth: dict, kind: str, base: str, invert: bool, use_audio: bool,
     depth half gets DebugOverlay (packing and windows) when it holds 'latents'; its picture half gets `stereo`."""
     fps, n = Fraction(depth["fps"]), depth["frames"]
     W, H = depth["width"], depth["height"]
+    still = depth["source"].get("still")                                # a picture: one .png whatever the kind
+    if still and kind in ("ffv1", "png16"):
+        with _depth_reader(depth) as dr:
+            d = dr.read()
+        return [images.save16(base + ".png", 65535 - d if invert else d)]
     if kind == "ffv1" and not invert:
         # the master as it is, plus the audio: a stream copy, bit-exact
         out = base + ".mkv"
@@ -261,9 +266,9 @@ def save_depth(depth: dict, kind: str, base: str, invert: bool, use_audio: bool,
                     progress(i, n)
         wr.close()
         return [out]
-    out = base + ".mp4"
+    out = base + (".mp4" if not still else "_8bit.png" if kind == "preview" else ".png")
     if kind == "preview":
-        wr = video_io.VideoWriter(out, W, H, fps, kind="h264", crf=14, **_audio(depth, use_audio))
+        wr = images.StillWriter(out) if still else video_io.VideoWriter(out, W, H, fps, kind="h264", crf=14, **_audio(depth, use_audio))
         with _depth_reader(depth) as dr:
             for i, (d,) in enumerate(_frames(n, dr)):
                 g = (d.astype(np.float32) / 257.0)
@@ -276,7 +281,7 @@ def save_depth(depth: dict, kind: str, base: str, invert: bool, use_audio: bool,
         return [out]
     # compare: RGB at the depth's size | depth
     overlay = DebugOverlay(depth, W, H) if "latents" in debug and depth.get("debug") else None
-    wr = video_io.VideoWriter(out, 2 * W, H, fps, kind="h264", crf=14, **_audio(depth, use_audio))
+    wr = images.StillWriter(out) if still else video_io.VideoWriter(out, 2 * W, H, fps, kind="h264", crf=14, **_audio(depth, use_audio))
     with _src_reader(depth, W, H) as sr, _depth_reader(depth) as dr:
         for i, (rgb, d) in enumerate(_frames(n, sr, dr)):
             g = d.astype(np.float32) / 257.0
@@ -304,9 +309,9 @@ EYES = {"_3D_RLF": "_3D_LRF", "_3D_LRF": "_3D_RLF"}                    # cross-e
 def swapped_name(path: str) -> str:
     """clip_H3depth_001_3D_RLF_inpaint.mp4 <-> clip_H3depth_001_3D_LRF_inpaint.mp4"""
     d, name = os.path.split(path)
-    m = re.fullmatch(r"(.+_H3depth_\d{3,})(_3D_RLF|_3D_LRF)((?:_inpaint)?\.mp4)", name)
+    m = re.fullmatch(r"(.+_H3depth_\d{3,})(_3D_RLF|_3D_LRF)((?:_inpaint)?\.(?:mp4|png))", name)
     if not m:
-        raise ValueError(f"Not one of our 3D videos: {name}")
+        raise ValueError(f"Not one of our 3D files: {name}")
     return os.path.join(d, m[1] + EYES[m[2]] + m[3])
 
 
@@ -317,6 +322,8 @@ def swap_eyes(path: str, crf: int, progress=None) -> str:
     out = swapped_name(path)
     if os.path.exists(out):
         return out
+    if images.is_image(path):
+        return images.swap_halves(path, out)
     info = video_io.probe(path)
     part = out + ".part"
     cmd = [video_io.ffmpeg(), "-y", "-v", "error", "-nostdin", "-nostats", "-progress", "pipe:1", *video_io.FILES_ONLY, "-i", path, "-filter_complex",
@@ -382,8 +389,9 @@ def save_3d(depth: dict, mode: str, base: str, *, cross_eyed: bool, strength: fl
                 "dilate_out": dilate_out, "dilate_in": dilate_in, "layout": "crossview" if cross_eyed else "sbs"}
 
     tag = "_3D_RLF" if cross_eyed else "_3D_LRF"
-    out = base + tag + ("_inpaint" if mode == "inpaint" else "") + ".mp4"
-    wr = video_io.VideoWriter(out, 2 * w, h, fps, kind="h264", crf=crf, **audio)
+    still = depth["source"].get("still")
+    out = base + tag + ("_inpaint" if mode == "inpaint" else "") + (".png" if still else ".mp4")
+    wr = images.StillWriter(out) if still else video_io.VideoWriter(out, 2 * w, h, fps, kind="h264", crf=crf, **audio)
     inp = None
     if mode == "inpaint":
         from .rowan_inpaint import Inpainter
@@ -427,6 +435,6 @@ def save_3d(depth: dict, mode: str, base: str, *, cross_eyed: bool, strength: fl
         return [out]
     side = base + tag + ".json"
     with open(side if mode != "inpaint" else base + tag + "_inpaint.json", "w", encoding="utf-8") as fh_:
-        json.dump({"input": depth["source"]["path"], "output": out, "frames": wr.count, "fps": float(fps),
+        json.dump({"input": depth["source"].get("original") or depth["source"]["path"], "output": out, "frames": wr.count, "fps": float(fps),
                    "settings": {**settings, "inpaint": mode == "inpaint"}}, fh_, indent=1)
     return [out]
