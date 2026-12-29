@@ -23,10 +23,9 @@ LOG = logging.getLogger("h3_depth")
 _H3 = "https://huggingface.co/Comfy-Org/MiniMax-H3"
 _OWN = "https://huggingface.co/Rowan3D/H3Depth"
 _SOD = "https://github.com/nagadomi/nunif/releases"
-_CLIP = "https://github.com/mlfoundations/open_clip/releases"
 
 # for: run = always needed, auto / x2 / inpaint = only with that feature on.
-# has: which installed file names count as this model. sha: the full SHA-256, or its start where only that is published.
+# has: which installed file names count as this model. sha: SHA-256 of the file.
 FILES = {
     "h3": {"title": "MiniMax H3", "for": "run", "folder": "diffusion_models", "has": r"ref2va",
            "name": "minimax_h3_ref2va_pruned_int8_convrot.safetensors", "size": 20970379616,
@@ -62,9 +61,9 @@ FILES = {
             "size": 4843951, "sha": "aa2a5b590c9458ff32d595ad2414cbbef0a7f52afd2fc0b51d2ef8b0606f043c",
             "url": f"{_SOD}/download/0.0.0/iw3_sod_v1_20260125.pth", "page": f"{_SOD}/tag/0.0.0"},
     "clip": {"title": "Shot size rater (OpenCLIP)", "for": "auto", "folder": "h3_auto3d", "has": re.escape(CLIP_FILE),
-             "name": CLIP_FILE, "size": 605159845, "sha": "46683a32",
-             "url": f"{_CLIP}/download/v0.2-weights/vit_b_32-quickgelu-laion400m_e32-46683a32.pt",
-             "page": f"{_CLIP}/tag/v0.2-weights"},
+             "name": CLIP_FILE, "size": 175751379,       # the image half of vit_b_32-quickgelu-laion400m_e32, fp16
+             "sha": "8bb97880d5bf5c24dc8dc1c0db787e73c4544be45784cf06972ba81face27eeb",
+             "url": f"{_OWN}/resolve/main/auto3d/{CLIP_FILE}", "page": f"{_OWN}/blob/main/auto3d/{CLIP_FILE}"},
 }
 _JOBS: dict = {}                                                         # key -> state shown on the page
 _STOPS: dict = {}
@@ -178,18 +177,6 @@ def _fetch(key, f, part, stop):
     return sha.hexdigest()
 
 
-def _convert_clip(src, dst):
-    """OpenCLIP's file holds text and image model; only the image half is used"""
-    import torch
-    sd = torch.load(src, map_location="cpu", weights_only=True)
-    sd = sd.get("state_dict", sd)
-    vis = {k.removeprefix("module.")[len("visual."):]: v.half() for k, v in sd.items()
-           if k.removeprefix("module.").startswith("visual.")}
-    if not vis:
-        raise ValueError("The downloaded file holds no image model.")
-    torch.save(vis, dst)
-
-
 def _run(key, f, stop):
     folder = _folder(f)
     dst = os.path.join(folder, f["name"])
@@ -203,16 +190,10 @@ def _run(key, f, stop):
         sha = _fetch(key, f, part, stop)
         if sha is None:
             return _tell(key, state="missing", stage="")
-        if not sha.startswith(f["sha"]):
+        if sha != f["sha"]:
             os.remove(part)
             raise ValueError("The file arrived damaged and was removed. Please try again.")
-        if key == "clip":
-            _tell(key, stage="Preparing")
-            _convert_clip(part, dst + ".tmp")
-            os.replace(dst + ".tmp", dst)
-            os.remove(part)
-        else:
-            os.replace(part, dst)
+        os.replace(part, dst)
         LOG.info("[H3 depth] downloaded %s", dst)
         _tell(key, state="done", stage="", have=f["size"])
     except Exception as e:  # noqa: BLE001 - shown on the page
