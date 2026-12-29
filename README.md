@@ -90,7 +90,7 @@ There is no build step. Edit a file, then restart ComfyUI for the Python files o
 
 **Prefer normal nodes to the app?** Open [`H3Depth_nodes_only.json`](H3Depth_nodes_only.json). It makes the same depth and 3D from one video at a time. The files it needs are under [Where the model files go](#where-the-model-files-go).
 
-For a picture, use **H3 Load Image** in place of **H3 Load Video**. To use the depth with other nodes, connect the **depth_video** output of **H3 Video Depth** to any node that takes a video, or add **H3 Depth to Images** to get normal images, for ControlNet for example.
+For a picture, use **H3 Load Image** in place of **H3 Load Video**. To use the depth with other nodes, connect the **depth_video** output of **H3 Video Depth** to any node that takes a video, or add **H3 Depth to Images** to get normal images, for ControlNet for example. The **audio** output of **H3 Load Video** has the video's sound, so you can add it back at the end.
 
 The separate nodes are **H3 Depth Model Loader**, **H3 Load Video**, **H3 Load Image**, **H3 Video Depth**, **H3 Depth to Images**, **H3 Save Depth** and **H3 Save 3D**.
 

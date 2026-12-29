@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import threading
+from collections.abc import Mapping
 from fractions import Fraction
 from pathlib import Path
 
@@ -255,6 +256,42 @@ def abort_open_writers() -> None:
     """after a cancelled or failed export: stop its encoders, so their unfinished files can be deleted"""
     for w in list(_OPEN):
         w.abort()
+
+
+class Sound(Mapping):
+    """a video's sound for the same time range as its frames, as ComfyUI's AUDIO. Read when a node first asks for it, so it costs
+    nothing when it isn't used. More than two channels are mixed down to stereo."""
+
+    def __init__(self, path: str, start: float = 0.0, duration: float | None = None):
+        self.path, self.start, self.duration, self._got = path, start, duration, None
+
+    def _read(self) -> dict:
+        if self._got is None:
+            import av
+            import torch
+            with av.open(self.path) as c:
+                a = c.streams.audio[0].codec_context
+                rate, ch = a.sample_rate or 48000, min(2, a.channels or 2)
+            cmd = [ffmpeg(), "-v", "error", "-nostdin", *(["-ss", f"{self.start:.6f}"] if self.start > 0 else []),
+                   *(["-t", f"{self.duration:.6f}"] if self.duration is not None else []), *FILES_ONLY, "-i", self.path, "-map", "0:a:0", "-vn",
+                   "-af", "aresample=async=1:first_pts=0",              # sound that starts later than the picture keeps its place
+                   "-ar", str(rate), "-ac", str(ch), "-f", "f32le", "-"]
+            r = subprocess.run(cmd, capture_output=True, creationflags=NO_WINDOW)
+            x = np.frombuffer(r.stdout[:len(r.stdout) // (4 * ch) * 4 * ch], "<f4").reshape(-1, ch)
+            if not len(x):
+                why = r.stderr.decode("utf-8", "replace").strip()[-300:]
+                raise RuntimeError(f"No sound in this part of {os.path.basename(self.path)}" + (f": {why}" if why else "."))
+            self._got = {"waveform": torch.from_numpy(np.array(x.T, order="C"))[None], "sample_rate": rate}
+        return self._got
+
+    def __getitem__(self, k):
+        return self._read()[k]
+
+    def __iter__(self):
+        return iter(("waveform", "sample_rate"))
+
+    def __len__(self):
+        return 2
 
 
 class VideoWriter:

@@ -344,11 +344,14 @@ class H3LoadVideo:
                                                                    "input folder)."}),
         }}
 
-    RETURN_TYPES = ("H3_VIDEO",)
-    RETURN_NAMES = ("video",)
+    RETURN_TYPES = ("H3_VIDEO", "AUDIO")
+    RETURN_NAMES = ("video", "audio")
+    OUTPUT_TOOLTIPS = ("For H3 Video Depth (long).",
+                       "The sound of the part between start_time and end_time, for any node that takes AUDIO. Empty when the video has none.")
     FUNCTION = "load"
     CATEGORY = "H3 depth"
-    DESCRIPTION = "A video for H3 Video Depth (long): read in pieces as needed, so any length works. Audio is kept."
+    DESCRIPTION = ("A video for H3 Video Depth (long): read in pieces as needed, so any length works. H3 Save Depth and H3 Save 3D add "
+                   "the sound by themselves; the audio output is for other nodes.")
 
     @staticmethod
     def _path(video, path_override=""):
@@ -413,7 +416,7 @@ class H3LoadVideo:
         path = self._path(video, path_override)
         if images.is_still(path):
             src = images.source(path)
-            return {"ui": {"text": [f"{os.path.basename(path)}: {src['width']}x{src['height']}, a picture"]}, "result": (src,)}
+            return {"ui": {"text": [f"{os.path.basename(path)}: {src['width']}x{src['height']}, a picture"]}, "result": (src, None)}
         info = video_io.probe(path)
         resample = frame_rate.startswith("24")
         fps = Fraction(24) if resample else info["fps"]
@@ -436,7 +439,7 @@ class H3LoadVideo:
             name, _ = folder_paths.annotated_filepath(video)
             sub, _, fn = name.replace("\\", "/").rpartition("/")
             ui |= {"images": [{"filename": fn, "subfolder": sub, "type": "input"}], "animated": (True,)}
-        return {"ui": ui, "result": (src,)}
+        return {"ui": ui, "result": (src, video_io.Sound(path, float(start), dur) if info["audio"] else None)}
 
 
 class H3LoadImage:
