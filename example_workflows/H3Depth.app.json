@@ -22,7 +22,34 @@
    "outputs": [],
    "title": "H3Depth",
    "properties": {
-    "Node name for S&R": "H3DepthApp"
+    "Node name for S&R": "H3DepthApp",
+    "models": [
+     {
+      "name": "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+      "url": "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+      "directory": "diffusion_models"
+     },
+     {
+      "name": "minimax_h3_video_vae_fp16.safetensors",
+      "url": "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_video_vae_fp16.safetensors",
+      "directory": "vae"
+     },
+     {
+      "name": "minimax_h3_depth_d10_step40000.safetensors",
+      "url": "https://huggingface.co/Rowan3D/H3Depth/resolve/main/loras/minimax_h3_depth_d10_step40000.safetensors",
+      "directory": "loras"
+     },
+     {
+      "name": "h3_depth_head_c_d10.safetensors",
+      "url": "https://huggingface.co/Rowan3D/H3Depth/resolve/main/depth_heads/h3_depth_head_c_d10.safetensors",
+      "directory": "depth_heads"
+     },
+     {
+      "name": "Rowan_High-Depth_Inpaint_v1-Medium.pth",
+      "url": "https://huggingface.co/Rowan3D/H3Depth/resolve/main/inpaint/Rowan_High-Depth_Inpaint_v1-Medium.pth",
+      "directory": "rowan_inpaint"
+     }
+    ]
    },
    "widgets_values": [
     "",

@@ -16,6 +16,7 @@ and Pillow (ComfyUI ships the last three).
 """
 from __future__ import annotations
 
+import logging
 import os
 
 import torch
@@ -58,13 +59,19 @@ def _load_head(path):
 from .app_node import H3DepthApp  # noqa: E402
 from .nodes_video import NODE_CLASS_MAPPINGS, NODE_DISPLAY_NAME_MAPPINGS  # noqa: E402
 
+for _kind in ("depth_heads", "rowan_inpaint", "h3_auto3d"):  # so people who download by hand find the folders
+    try:
+        if not any(os.path.isdir(p) for p in folder_paths.get_folder_paths(_kind)):
+            os.makedirs(os.path.join(folder_paths.models_dir, _kind), exist_ok=True)
+    except OSError as _e:                                    # a read-only models folder must not stop the nodes
+        logging.getLogger("h3_depth").warning("[H3 depth] could not make models/%s: %s", _kind, _e)
+
 NODE_CLASS_MAPPINGS["H3DepthApp"] = H3DepthApp
 NODE_DISPLAY_NAME_MAPPINGS["H3DepthApp"] = "H3Depth"
 WEB_DIRECTORY = "./web"
 try:
     from . import app_routes  # noqa: E402, F401 - the panel's file browser, thumbnails and drag and drop
 except Exception as e:  # noqa: BLE001 - the nodes work without the panel's routes
-    import logging
     logging.getLogger("h3_depth").warning("H3 depth: the app panel's routes did not load (%s)", e)
 
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS", "WEB_DIRECTORY"]

@@ -33,6 +33,25 @@ You need an up-to-date [ComfyUI](https://github.com/comfyanonymous/ComfyUI) with
 
 To update, run `git pull` in `custom_nodes/H3Depth` and restart ComfyUI.
 
+## Where the model files go
+
+Easiest: open `H3Depth.app.json` and press **Download all**. The app puts every file in the right folder, and the nodes only workflow uses the same files.
+
+To do it by hand, put each file in this folder inside your ComfyUI folder:
+
+| File | Put it in | Size | Needed for |
+|---|---|---|---|
+| [`minimax_h3_ref2va_pruned_int8_convrot.safetensors`](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors) | `models/diffusion_models` | 21 GB | always (MiniMax H3) |
+| [`minimax_h3_video_vae_fp16.safetensors`](https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_video_vae_fp16.safetensors) | `models/vae` | 5.2 GB | always (MiniMax H3 video VAE) |
+| [`minimax_h3_depth_d10_step40000.safetensors`](https://huggingface.co/Rowan3D/H3Depth/resolve/main/loras/minimax_h3_depth_d10_step40000.safetensors) | `models/loras` | 1.2 GB | always (the depth LoRA) |
+| [`h3_depth_head_c_d10.safetensors`](https://huggingface.co/Rowan3D/H3Depth/resolve/main/depth_heads/h3_depth_head_c_d10.safetensors) | `models/depth_heads` | 150 MB | always (the depth head) |
+| [`Rowan_High-Depth_Inpaint_v1-Medium.pth`](https://huggingface.co/Rowan3D/H3Depth/resolve/main/inpaint/Rowan_High-Depth_Inpaint_v1-Medium.pth) | `models/rowan_inpaint` | 85 MB | inpainted 3D video |
+| [`clip_vitb32_laion400m_visual_fp16.pth`](https://huggingface.co/Rowan3D/H3Depth/resolve/main/auto3d/clip_vitb32_laion400m_visual_fp16.pth) | `models/h3_auto3d` | 176 MB | auto strength and convergence |
+| [`iw3_sod_v1_20260125.pth`](https://github.com/nagadomi/nunif/releases/download/0.0.0/iw3_sod_v1_20260125.pth), renamed to `iw3_sod_v1.pth` | `models/h3_auto3d` | 5 MB | auto strength and convergence |
+| [`h3_depth_head_2x_d10.safetensors`](https://huggingface.co/Rowan3D/H3Depth/resolve/main/depth_heads/h3_depth_head_2x_d10.safetensors) | `models/depth_heads` | 3 MB | 2x resolution |
+
+If a folder doesn't exist yet, make it yourself with exactly that name. In a browser, the **Download** buttons in ComfyUI's own missing models window only save the files to your Downloads folder. Move each one into the folder shown here, then press **R** in ComfyUI to refresh the lists.
+
 ## Automatic 3D
 
 ![The 3D settings](docs/app_3d.jpg)
@@ -68,7 +87,7 @@ There is no build step. Edit a file, then restart ComfyUI for the Python files o
 | [`safety.py`](safety.py) | What the app may read, open and download |
 | [`vendor/`](vendor) | Parts of nunif/iw3, with their imports changed |
 
-**Prefer normal nodes to the app?** Open [`H3Depth_nodes_only.json`](H3Depth_nodes_only.json). It makes the same depth and 3D from one video at a time.
+**Prefer normal nodes to the app?** Open [`H3Depth_nodes_only.json`](H3Depth_nodes_only.json). It makes the same depth and 3D from one video at a time. The files it needs are under [Where the model files go](#where-the-model-files-go).
 
 The separate nodes are **H3 Depth Model Loader**, **H3 Load Video**, **H3 Video Depth**, **H3 Save Depth** and **H3 Save 3D**.
 
