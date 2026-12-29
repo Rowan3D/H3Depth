@@ -13,6 +13,9 @@ const NICE = { "24 (as trained)": "24 fps", source: "Same as video", follow: "Fo
 const panels = new Set();
 const runs = new Map();                      // path -> {state, stage, done, total, left_s, ...}: survives a panel rebuild
 let jobs = 0;                                // counts the runs
+let batch = 0;                               // counts the batches: what was queued until everything was done
+const late = new Set();                      // videos that got ready while their workflow wasn't open
+const active = (r) => r?.state === "queued" || r?.state === "running";
 let info = null;                             // which optional model files are there
 let files = [];                              // missing model files, and those being downloaded
 let current = null;                          // the video being queued right now
@@ -42,6 +45,7 @@ const ICONS = {
   plus: "M12 5v14M5 12h14",
   minus: "M5 12h14",
   play: "M8 5l11 7-11 7z",
+  stop: "M7 7h10v10H7z",
   pause: "M8 5v14M16 5v14",
   sound: "M4 9v6h4l5 4V5L8 9zM16.5 9a4 4 0 0 1 0 6",
   mute: "M4 9v6h4l5 4V5L8 9zM17 10l4 4M21 10l-4 4",
@@ -92,7 +96,17 @@ const eyesOf = (f) => ({ RLF: "cross-eyed", LRF: "parallel" })[/(?:^|[^a-z0-9])(
 const title = (f) => f.replace(/\.\w+$/, "").replace(/_H3depth_\d+_3D_(RLF|LRF).*$/i, "") || f;       // the name of the video it was made from
 const EYES = { "cross-eyed": "Cross-eyed", parallel: "Parallel" };
 const calm = (s) => (s < 60 ? Math.max(5, Math.round(s / 5) * 5) : s < 600 ? Math.round(s / 10) * 10 : Math.round(s / 60) * 60);   // an estimate, not a stopwatch
-const until = (s) => new Date(Date.now() + s * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+function span(s) {                           // a length in words: no guessing whether 5:12 is minutes or hours
+  s = Math.max(0, Math.round(s));
+  const m = Math.floor(s / 60), H = Math.floor(m / 60), d = Math.floor(H / 24), two = (a, b) => [a, b].filter(Boolean).join(" ");
+  return d ? two(plural(d, "day"), H % 24 && `${H % 24} h`) : H ? two(`${H} h`, m % 60 && `${m % 60} min`) : m ? two(`${m} min`, m < 10 && s % 60 && `${s % 60} s`) : `${s} s`;
+}
+const lasted = (s) => (s < 86400 ? clock(s) : span(s));
+function until(s) {                          // when that is, with the day unless it is today
+  const d = new Date(Date.now() + s * 1000), day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate());
+  const n = Math.round((day(d) - day(new Date())) / 864e5), t = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return n < 1 ? t : n === 1 ? `tomorrow, ${t}` : `${d.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" })}, ${t}`;
+}
 const took = (s) => (s < 9.95 ? `${s.toFixed(1)} s` : s < 60 ? `${Math.round(s)} s` : clock(s));
 function live(r) {                           // a run right now: the server's last word plus the time since
   const dt = r.state === "running" ? (performance.now() - r.at) / 1000 : 0, el = (r.elapsed_s || 0) + dt;
@@ -411,21 +425,27 @@ class Panel {
 
   // ---- the resolution: the node keeps a longest side (the video's own shape) or, unlocked, an exact width and height
   shape() { const v = this.current || this.videos.find((x) => x.width); return v?.width ? [v.width, v.height] : [16, 9]; }
+  get cap() { return this.get("max_side") ? Math.max(256, this.get("max_side")) : Infinity; }     // the size limit
   sizeOf(w, h) {
-    if (this.get("width") && this.get("height")) return [this.get("width"), this.get("height")];
-    const s = this.get("long_side") / Math.max(w, h);
+    const W = this.get("width"), H = this.get("height"), c = this.cap;
+    if (W && H) { const s = Math.min(1, c / Math.max(W, H)); return s < 1 ? [at32(W * s), at32(H * s)] : [W, H]; }
+    const s = Math.min(this.get("long_side"), c) / Math.max(w, h);
     return [at32(w * s), at32(h * s)];
+  }
+  size3(w, h) {                              // of one eye in the 3D video
+    const L = Math.min(this.get("stereo_long_side") || Infinity, this.cap), s = Math.min(1, L / Math.max(w, h)), even = (x) => 2 * Math.round(x / 2);
+    return s < 1 ? [even(w * s), even(h * s)] : [w - (w % 2), h - (h % 2)];
   }
   setSide(k, v) {                            // k: 0 width, 1 height
     const [w, h] = this.shape(), now = this.sizeOf(w, h), o = this.w("long_side").options;
-    if (this.get("width") && this.get("height")) return this.set(k ? "height" : "width", v);
+    if (this.get("width") && this.get("height")) return this.set(k ? "height" : "width", Math.min(v, this.cap));
     let long = at32(v * Math.max(w, h) / (k ? h : w));
     for (let n = 0; n < 4 && v !== now[k]; n++) {                      // rounding must not swallow a step
       const got = at32((k ? h : w) * long / Math.max(w, h));
       if (v > now[k] ? got > now[k] : got < now[k]) break;
       long += v > now[k] ? 32 : -32;
     }
-    this.set("long_side", clamp(long, o.min, o.max));
+    this.set("long_side", clamp(long, o.min, Math.min(o.max, this.cap)));
   }
 
   build() {
@@ -449,7 +469,9 @@ class Panel {
     this.memory = h("div", { class: "h3d-memory" });
     const resolution = card("Resolution",
       h("div", { class: "h3d-size" }, h("label", {}, "Width", side(0, "width")), this.lock, h("label", {}, "Height", side(1, "height"))),
-      presets, this.sizeNote, this.x2, this.memory);
+      presets, this.sizeNote, h("div", { class: "h3d-limit" }, h("span", {}, "Size limit", h("small", {}, "Longest side of the video, for depth and 3D")),
+        this.segment("max_side", [[0, "Off"], [1280, "1280"], [1920, "1920"], [2560, "2560"], [3840, "3840"]], "Size limit"),
+        this.limitNote = h("small", { class: "h3d-hint" })), this.x2, this.memory);
 
     // motion, long videos
     this.motion = h("small", { class: "h3d-hint" });
@@ -459,8 +481,8 @@ class Panel {
     this.framesHint = h("small", {});
     const frames = this.number("window_frames", "Frames at once", "", 17);
     frames.firstChild.append(this.framesHint);
-    const long = card("Long videos", frames, this.choice("context", "Overlap", "More = steadier"),
-      this.number("handover", "Blend at joins", "Softer change"), this.number("seed", "Seed"));
+    const long = card("Long videos", frames, this.choice("context", "Overlap", "Shared by two parts. More = steadier"),
+      this.number("handover", "Blend at joins", "Frames, for a softer change"), this.number("seed", "Seed", "Another number, a slightly different result"));
 
     // saving
     const files = card("Files to save", h("div", { class: "h3d-pairs" },
@@ -491,11 +513,16 @@ class Panel {
       this.toggle("auto_convergence", "Auto convergence", "Finds the subject, puts it on the screen"),
       this.converge = this.slider("convergence", "What sits on the screen", (v) => (+v).toFixed(2), ["Far things", "Near things"]),
       this.guard = this.toggle("edge_guard", "Protect the sides", "Nothing cut off there comes out"),
-      this.autoMode = this.choice("auto_mode", "Over time"), this.autoCalm = this.choice("auto_stability", "Steadiness"));
-    this.edges = card("Edges and size", this.number("smoothing", "Depth smoothing"), this.number("edge_fix", "Edge fix", "Pixels"),
-      this.number("grow_near", "Grow near objects", "Pixels"), this.number("stereo_long_side", "3D video size", "0 = same as the video", 32),
-      this.number("inpaint_size", "Inpaint size"), this.number("crf", "Quality (CRF)", "Lower = better, bigger files"));
-    const three = card("3D video", this.segment("stereo", [["off", "Off"], ["stretched", "Stretched"], ["inpainted", "Inpainted"]], "3D video"),
+      this.autoMode = this.choice("auto_mode", "Over time", "How the 3D changes in a shot"),
+      this.autoCalm = this.choice("auto_stability", "Steadiness", "Higher = calmer, slower to react"));
+    const three = this.number("stereo_long_side", "3D video size", "", 32);
+    three.firstChild.append(this.hint3 = h("small", {}));
+    this.edges = card("Edges and size", this.number("smoothing", "Depth smoothing", "Softens rough edges in the 3D. 0 = off"),
+      this.number("edge_fix", "Edge fix", "Keeps an object's soft outline with it. 0 = off"),
+      this.number("grow_near", "Grow near objects", "Widens things in front by this many pixels"), three,
+      this.number("inpaint_size", "Inpaint size", "Detail when filling gaps. Higher = slower"),
+      this.number("crf", "Quality (CRF)", "Lower = better, bigger files"));
+    const stereo = card("3D video", this.segment("stereo", [["off", "Off"], ["stretched", "Stretched"], ["inpainted", "Inpainted"]], "3D video"),
       this.stereoHint, this.stereo);
     this.marks = h("div", { class: "h3d-pairs" }, this.toggle("show_strength", "Strength"), this.toggle("show_convergence", "Convergence"),
       this.toggle("show_focus", "Focus area", "Tinted red"));
@@ -508,7 +535,7 @@ class Panel {
 
     // a tab holds two columns of panels, one when there is little room
     models.classList.add("h3d-stack");
-    const groups = { Depth: [[resolution, motion, long], [files, where]], "3D": [[three], [this.edges, debug]], Models: [[models]], Progress: this.buildProgress(card), Saved: [[this.buildSaved()]] };
+    const groups = { Depth: [[resolution, motion, long], [files, where]], "3D": [[stereo], [this.edges, debug]], Models: [[models]], Progress: this.buildProgress(card), Saved: [[this.buildSaved()]] };
     const tabs = h("div", { class: "h3d-tabs", role: "tablist" }, Object.keys(groups).map((g) => h("button", { type: "button", role: "tab",
       onclick: () => pick(g) }, g)));
     this.progressTab = tabs.children[Object.keys(groups).indexOf("Progress")];
@@ -519,6 +546,7 @@ class Panel {
       this.group = g;
       this.drawProgress();
       if (g === "Saved") this.findSaved();
+      if (g === "Progress") watch();
     };
     this.pickTab = pick;
     pick("Depth");
@@ -934,7 +962,7 @@ class Panel {
     this.pSteps = card("Steps", this.pList = h("ol", { class: "h3d-steps" }));
     this.pMore = card("Details", this.pFacts = h("dl", { class: "h3d-facts" }));
     this.meters = METERS.map((m) => {
-      const value = h("output", {}), sub = h("small", {}), svg = document.createElementNS(SVG, "svg");
+      const value = h("output", {}), when = h("small", {}), sub = h("small", {}), svg = document.createElementNS(SVG, "svg");
       svg.setAttribute("viewBox", `0 0 ${KEEP} 40`);
       svg.setAttribute("preserveAspectRatio", "none");
       svg.setAttribute("aria-hidden", "true");
@@ -945,7 +973,7 @@ class Panel {
         o.ago = clamp(Math.round((1 - (e.clientX - b.left) / b.width) * KEEP), 0, KEEP);
         this.drawMeters();
       }, onpointerleave: () => { o.ago = null; this.drawMeters(); } }, svg, mark);
-      const el = h("div", { class: "h3d-meter" }, h("div", {}, h("span", {}, m.name), value), plot, sub), o = { m, value, sub, area, line, mark, el, ago: null };
+      const el = h("div", { class: "h3d-meter" }, h("div", {}, h("span", {}, m.name), when, value), plot, m.sub && sub), o = { m, value, when, sub, area, line, mark, el, ago: null };
       return o;
     });
     this.pNoStats = h("p", { class: "h3d-hint", hidden: true }, "Can't read this computer's numbers.");
@@ -962,7 +990,7 @@ class Panel {
     if (this.progressTab.textContent !== label) this.progressTab.textContent = label;
     if (this.group !== "Progress" || !this.shown) return;
     this.drawMeters();
-    const all = this.videos.map((x) => runs.get(x.path)), n = all.filter(Boolean).length, is = (k) => all.filter((x) => x?.state === k).length;
+    const all = this.videos.map((x) => runs.get(x.path)).filter((x) => x && (active(x) || x.batch === batch)), n = all.length, is = (k) => all.filter((x) => x?.state === k).length;
     const waiting = is("queued"), fact = (k, x) => (x == null || x === "" ? [] : [h("div", {}, h("dt", {}, k), h("dd", {}, x))]);
     if (!r) {
       this.put(this.pNow, [h("h3", {}, waiting ? "Waiting for ComfyUI" : "Nothing running"), h("p", { class: "h3d-hint" }, waiting ?
@@ -974,12 +1002,12 @@ class Panel {
     const say = !run ? "" : r.stage === "Depth" && r.phase ? `${r.phase}, ${part}` : r.stage;
     const kids = [h("h3", { title: v.path }, v.name)];
     if (run) {
-      kids.push(h("div", { class: "h3d-big" }, h("strong", {}, `${pct}%`), h("span", {}, now.left == null ? "Working out the time" : `about ${clock(calm(now.left))} left`)),
+      kids.push(h("div", { class: "h3d-big" }, h("strong", {}, `${pct}%`), h("span", {}, now.left == null ? "Working out the time" : `about ${span(calm(now.left))} left`)),
         h("progress", { max: 100, value: pct, "aria-label": "This video" }), h("p", { class: "h3d-doing", role: "status" }, say));
-      kids.push(h("dl", { class: "h3d-tiles" }, fact("Time so far", clock(now.el)), fact("Ready around", now.left == null ? "" : until(now.left)),
+      kids.push(h("dl", { class: "h3d-tiles" }, fact("Time so far", lasted(now.el)), fact("Ready around", now.left == null ? "" : until(now.left)),
         fact("Frames", r.total > 1 ? `${r.done} of ${r.total}` : ""), fact("Speed", r.fps && r.done ? `${r.fps < 10 ? r.fps.toFixed(1) : Math.round(r.fps)} fps` : "")));
-    } else kids.push(h("p", { class: r.state === "done" ? "h3d-good" : "h3d-bad" }, r.state === "done" ? `Done in ${clock(r.seconds)}` : r.state === "failed" ? `Failed: ${r.error}` : "Stopped"));
-    if (n > 1) {                             // the whole batch, from the length of what waits and the speed of this one
+    } else kids.push(h("p", { class: r.state === "done" ? "h3d-good" : "h3d-bad" }, r.state === "done" ? `Done in ${lasted(r.seconds)}` : r.state === "failed" ? `Failed: ${r.error}` : "Stopped"));
+    if (n > 1 && (run || r.batch === batch)) {                             // the whole batch, from the length of what waits and the speed of this one
       const long = (x) => { const [a, b] = this.range(x); return b - a; }, rate = run && now.left != null ? (now.el + now.left) / Math.max(0.1, long(v)) : null;
       const rest = this.videos.filter((x) => runs.get(x.path)?.state === "queued").reduce((t, x) => t + long(x), 0);
       const left = rate == null ? null : now.left + rest * rate;
@@ -995,7 +1023,7 @@ class Panel {
     }));
     const a = r.about, t = r.timing, u = r.used, sum = u && Object.values(u).reduce((x, y) => x + y, 0), sharp = sum ? 1 - (u[4] || 0) / sum : 0;
     this.pMore.hidden = !a;
-    if (a) this.put(this.pFacts, [...fact("Depth size", `${a.size[0] * a.scale} × ${a.size[1] * a.scale}`), ...fact("Frames at once", `${a.window}, ${a.overlap} overlap`),
+    if (a) this.put(this.pFacts, [...fact("Depth size", `${a.size[0] * a.scale} × ${a.size[1] * a.scale}`), ...fact("3D size", a.three ? `${a.three[0]} × ${a.three[1]} per eye` : ""), ...fact("Frames at once", `${a.window}, ${a.overlap} overlap`),
       ...fact("Fast motion", a.motion === "auto" ? (sum ? `Auto, ${Math.round(sharp * 100)}% extra sharp` : "Auto") : a.motion[0].toUpperCase() + a.motion.slice(1)),
       ...fact("Last part took", r.last_s ? took(r.last_s) : ""), ...fact("Encoding", t?.encode_s ? took(t.encode_s) : ""),
       ...fact("Depth model", t?.sample_s ? took(t.sample_s) : ""), ...fact("Decoding", t?.decode_s ? took(t.decode_s) : ""),
@@ -1005,13 +1033,16 @@ class Panel {
     const last = samples[samples.length - 1];
     this.pNoStats.hidden = !!last;
     for (const o of this.meters) {
-      const m = o.m, pts = last ? samples.map((x) => m.share(x)) : [];
-      o.el.hidden = !last || pts[pts.length - 1] == null;
+      const m = o.m, seen = samples.filter((x) => m.share(x) != null), pts = seen.map((x) => m.share(x));
+      o.el.hidden = !last || !pts.length;
       if (o.el.hidden) continue;
-      const k = o.ago == null ? pts.length - 1 : Math.max(0, pts.length - 1 - o.ago), x = samples[k], ago = Math.round((last.at - x.at) / 1000);
-      o.value.textContent = m.text(x);
-      o.sub.textContent = o.ago != null && ago > 0 ? `${ago} s ago` : m.sub?.(x) || "";
-      const X = (i) => KEEP - (pts.length - 1 - i), Y = (y) => (39 - 38 * clamp(y || 0, 0, 1)).toFixed(1);
+      const age = (i) => (last.at - seen[i].at) / 1000, X = (i) => +(KEEP - age(i)).toFixed(1), Y = (y) => (39 - 38 * clamp(y, 0, 1)).toFixed(1);
+      let k = pts.length - 1;
+      if (o.ago != null) while (k > 0 && Math.abs(age(k - 1) - o.ago) <= Math.abs(age(k) - o.ago)) k--;
+      const ago = Math.round(age(k));
+      o.value.textContent = m.text(seen[k]);
+      o.when.textContent = o.ago != null && ago > 0 ? `${ago} s ago` : "";                               // beside the number: nothing moves
+      o.sub.textContent = m.sub?.(seen[k]) || "";
       const d = pts.length > 1 ? pts.map((y, i) => `${i ? "L" : "M"}${X(i)} ${Y(y)}`).join("") : "";
       o.line.setAttribute("d", d);
       o.area.setAttribute("d", d && `${d}V40H${X(0)}Z`);
@@ -1026,10 +1057,16 @@ class Panel {
     this.lock.replaceChildren(icon(free ? "unlock" : "lock"));
     this.lock.title = free ? "Go back to the video's own shape" : "Keeps the video's shape. Click to set width and height freely";
     this.lock.setAttribute("aria-pressed", String(!free));
-    for (const b of this.presets.children) b.setAttribute("aria-pressed", String(!free && b.textContent === String(this.get("long_side"))));
+    for (const b of this.presets.children) b.setAttribute("aria-pressed", String(!free && b.textContent === String(Math.min(this.get("long_side"), this.cap))));
     const shapes = new Set(this.videos.filter((v) => v.width).map((v) => (v.width / v.height).toFixed(2)));
     this.sizeNote.textContent = free ? "Every video is stretched to exactly this size." : shapes.size > 1 ?
-      `Every video keeps its shape, longest side ${this.get("long_side")}.` : have ? "" : "Follows the shape of the video.";
+      `Every video keeps its shape, longest side ${Math.min(this.get("long_side"), this.cap)}.` : have ? "" : "Follows the shape of the video.";
+    const shape = this.shape(), big = this.videos.filter((v) => v.width && Math.max(v.width, v.height) > this.cap).length, mine = this.current?.width, three3 = this.size3(...shape);
+    const cut = this.cap / Math.max(...shape), less = shape.map((x) => 2 * Math.round((x * cut) / 2));
+    this.limitNote.textContent = this.cap === Infinity ? (this.get("stereo") === "off" ? "" : "3D is made at the video's full size, which is slow for 4K.") :
+      mine && cut < 1 ? `${shape[0]} × ${shape[1]} becomes ${less[0]} × ${less[1]}. The original isn't changed.` :
+        big ? `${plural(big, "bigger video")} will be made smaller.` : "Bigger videos are made smaller. The originals aren't changed.";
+    this.hint3.textContent = `0 = same as the video${mine ? `. Now ${three3[0]} × ${three3[1]} per eye` : ""}`;
     const no2 = info && !info.x2, get2 = files.find((f) => f.for === "x2" && f.can);
     this.x2.input.disabled = !!no2 && !get2 && !this.get("depth_2x");
     this.x2.hint.textContent = no2 ? (get2 ? `Needs one more small file (${gb(get2.size)})` : "Needs h3_depth_head_2x_d10 in models/depth_heads") : `Saves the depth at ${W * 2} × ${H * 2}, one more pass`;
@@ -1113,13 +1150,30 @@ class Panel {
     const [s, e] = this.range(v);
     return this.whole(v) && !this.common() ? v.path : `${v.path}\t${tenths(s)}\t${e >= (v.duration || Infinity) - 0.005 ? "end" : tenths(e)}`;
   }
+  text1() { return this.videos.map((v) => (v.on === false ? "# " : "") + this.line(v)).join("\n"); }   // "# " = not ticked
   async refresh() {                          // after loading a workflow or undo: read the list back from the widget
     const lines = String(this.get("source") || "").split("\n").map((s) => s.trim()).filter(Boolean);
-    if (lines.join("\n") !== this.videos.map((v) => this.line(v)).join("\n")) await this.load(lines, false);
+    if (lines.join("\n") !== this.text1()) await this.load(lines, false);
     this.sync();
   }
+  // the ticked videos that aren't in the queue yet; a video on its own needs no tick
+  todo() { return this.videos.filter((v) => !v.error && (v.on !== false || this.videos.length === 1) && !active(runs.get(v.path))); }
+  tickAll(list, on) {
+    for (const v of list) {
+      const r = runs.get(v.path);
+      if (v.error || r?.state === "running") continue;
+      if (!on) unqueue(v.path);
+      v.on = on;
+    }
+    this.commit();
+  }
+  tickOne(v, on, shift) {                    // with Shift: everything from the last one ticked to this one
+    const l = this.videos, i = l.indexOf(v), j = shift ? l.findIndex((x) => x.path === this.ticked) : -1;
+    this.ticked = v.path;
+    this.tickAll(j < 0 ? [v] : l.slice(Math.min(i, j), Math.max(i, j) + 1), on);
+  }
   async load(lines, keep) {
-    const id = ++this.ticket, parts = lines.map((l) => l.split("\t")), paths = parts.map((p) => p[0]);
+    const id = ++this.ticket, off = lines.map((l) => l.startsWith("# ")), parts = lines.map((l, i) => (off[i] ? l.slice(2) : l).split("\t")), paths = parts.map((p) => p[0]);
     this.busy = paths.length ? "Reading the videos" : "";
     this.render();
     let r = { videos: [], errors: [] };
@@ -1131,30 +1185,36 @@ class Panel {
     if (id !== this.ticket && !keep) return;
     this.busy = "";
     for (const v of r.videos) {
-      const p = parts.find((q) => q.length > 1 && sameFile(q[0], v.path));
-      if (p) v.range = [seconds(p[1]) || 0, seconds(p[2] ?? "end")];
+      const i = parts.findIndex((q) => sameFile(q[0], v.path)), p = parts[i], key = v.path.toLowerCase();
+      if (p?.length > 1) v.range = [seconds(p[1]) || 0, seconds(p[2] ?? "end")];
+      if (off[i] || (!keep && late.has(key))) v.on = false;
+      late.delete(key);
     }
-    const old = keep ? this.videos : [], have = new Set(old.map((v) => v.path.toLowerCase()));
-    const fresh = r.videos.filter((v) => !have.has(v.path.toLowerCase()));
+    const old = keep ? this.videos : [], have = new Map(old.map((v) => [v.path.toLowerCase(), v]));
+    const fresh = r.videos.filter((v) => !have.has(v.path.toLowerCase())), again = keep ? r.videos.map((v) => have.get(v.path.toLowerCase())).filter(Boolean) : [];
+    if (keep) for (const v of fresh) if (!active(runs.get(v.path))) runs.delete(v.path);
+    for (const v of again) v.on = true;      // added a second time: run it again
     this.videos = [...old, ...fresh];
     this.errors = r.errors;
-    if (keep) this.commit();
-    if (keep && fresh.length) this.select(fresh[0].path);
+    if (keep || this.text1() !== String(this.get("source") || "")) this.commit();
+    if (keep && (fresh.length || again.length)) this.select((fresh[0] || again[0]).path);
     else if (!this.current) this.select(this.videos[0]?.path ?? null);
     else this.sync();
     this.tick(true);
   }
-  add(paths) {
-    for (const p of paths) runs.delete(p);
-    return this.load(paths, true);
-  }
-  commit() { this.set("source", this.videos.map((v) => this.line(v)).join("\n")); }
+  add(paths) { return this.load(paths, true); }
+  commit() { this.set("source", this.text1()); }
   remove(v) {
     const i = this.videos.indexOf(v);
     this.videos = this.videos.filter((x) => x !== v);
     runs.delete(v.path);
     this.commit();
     if (this.sel === v.path) this.select(this.videos[Math.min(i, this.videos.length - 1)]?.path ?? null);
+  }
+  clearDone() {
+    this.videos = this.videos.filter((v) => runs.get(v.path)?.state !== "done" || v.on !== false);
+    this.commit();
+    if (!this.current) this.select(this.videos[0]?.path ?? null);
   }
   clear() {
     this.videos = [];
@@ -1225,18 +1285,20 @@ class Panel {
   }
   render() {
     const n = this.videos.length, all = this.videos.map((v) => runs.get(v.path)), is = (s) => all.filter((r) => r?.state === s).length;
-    const left = is("queued") + is("running");
+    const left = is("queued") + is("running"), todo = this.todo(), some = n > 1 ? plural(todo.length, "video") : "";
     // the bar along the top (in the graph and on phones ComfyUI's own Run button is used)
     this.bar.hidden = !this.full && !left && !mon.here;
     this.put(this.bar, [mon.on && mon.says && this.full ? h("small", { class: "h3d-says", role: "status" }, mon.says) : null, mon.here ? h("button", { type: "button", class: "h3d-mon", "aria-pressed": String(mon.on), disabled: !!mon.busy,
         title: mon.on ? "Stop 3D on the Owl3D Shift" : "Show the selected 3D video on the Owl3D Shift",
-        onclick: () => switchMonitor(this) }, icon("screen"), mon.busy || "3D monitor") : null, left ? h("button", { type: "button", class: "h3d-stop", onclick: stopAll }, n > 1 ? "Stop all" : "Stop") :
-        h("button", { type: "button", class: "h3d-main h3d-run", disabled: !n || !!this.busy, onclick: () => {
+        onclick: () => switchMonitor(this) }, icon("screen"), mon.busy || "3D monitor") : null, left ? h("button", { type: "button", class: "h3d-stop", onclick: stopAll }, left > 1 ? "Stop all" : "Stop") : null,
+        left && todo.length && this.full ? h("button", { type: "button", class: "h3d-main h3d-run", disabled: !!this.busy, title: "They run after the others, with the settings as they are now",
+          onclick: () => app.queuePrompt(0, 1) }, icon("plus"), `Queue ${todo.length} more`) : null,
+        left ? null : h("button", { type: "button", class: "h3d-main h3d-run", disabled: !todo.length || !!this.busy, title: n && !todo.length ? "Tick a video to run it" : null, onclick: () => {
           this.follow = !(mon.on && eyesOf(this.shot().name) && !this.result.paused);         // watching 3D: leave it on
           this.pickTab("Progress");
           app.queuePrompt(0, 1);
         } },
-          icon("play"), n > 1 ? `Run ${n} videos` : "Run")].filter(Boolean));
+          icon("play"), some && todo.length ? `Run ${some}` : "Run")].filter(Boolean));
     // empty player: where to drop
     this.empty.classList.toggle("h3d-over", !!this.over);
     this.ui.classList.toggle("h3d-drag", !!this.over);
@@ -1263,21 +1325,31 @@ class Panel {
     if (failed?.state === "failed") kids.push(h("p", { class: "h3d-bad", role: "alert" }, `${this.current?.name}: ${failed.error || "Failed"}`));
     this.put(this.messages, kids);
     // the list
-    const total = this.videos.reduce((s, v) => { const [a, b] = this.range(v); return s + b - a; }, 0);
+    const total = todo.reduce((s, v) => { const [a, b] = this.range(v); return s + b - a; }, 0), can = this.videos.filter((v) => !v.error && runs.get(v.path)?.state !== "running");
+    const on = can.filter((v) => v.on !== false).length, every = h("input", { type: "checkbox", class: "h3d-tick", "aria-label": "Tick every video", "data-on": `${on} of ${can.length}`,
+      disabled: !can.length, onchange: () => this.tickAll(can, on < can.length) });
+    every.checked = !!on && on === can.length;
+    every.indeterminate = !!on && on < can.length;
+    const old = this.videos.filter((v) => runs.get(v.path)?.state === "done" && v.on === false).length;
     this.listHead.parentElement.hidden = !n;
-    this.put(this.listHead, [h("h3", {}, plural(n, "video"), total ? h("small", {}, clock(total)) : null),
+    this.put(this.listHead, [n > 1 ? h("label", { class: "h3d-every", title: "Tick or untick every video" }, every) : null,
+      h("h3", {}, plural(n, "video"), h("small", {}, n === 1 ? (total ? clock(total) : "") : todo.length ? `${todo.length} to run${total ? `, ${lasted(total)}` : ""}` :
+        left ? "" : "Tick the ones to run")),
       h("button", { type: "button", onclick: () => this.pick() }, icon("plus"), "Add"),
-      h("button", { type: "button", class: "h3d-quiet", disabled: !!left, onclick: () => this.clear() }, "Clear")]);
+      old && old < n ? h("button", { type: "button", class: "h3d-quiet", title: "Take the finished videos out of the list. The files stay.", onclick: () => this.clearDone() }, "Clear finished") : null,
+      h("button", { type: "button", class: "h3d-quiet", disabled: !!left, onclick: () => this.clear() }, "Clear")].filter(Boolean));
     const keep = new Set(this.videos.map((v) => v.path));
     for (const [k, row] of this.rows) if (!keep.has(k)) { row.el.remove(); this.rows.delete(k); }
     this.videos.forEach((v, i) => {
-      const old = this.rows.get(v.path), r = runs.get(v.path), key = JSON.stringify([v, v.path === this.sel, r && [r.state, r.stage, r.seconds, r.folder,
+      const old = this.rows.get(v.path), r = runs.get(v.path), key = JSON.stringify([v, n > 1, v.path === this.sel, r && [r.state, r.stage, r.seconds, r.folder,
         r.state === "running" && Math.floor(live(r).share * 100)]]);
       let el = old?.el;
       if (old?.key !== key) {
         el = this.row(v, old?.img || h("img", { src: api.apiURL(`/h3depth/thumb?path=${encodeURIComponent(v.path)}`), alt: "", loading: "lazy",
           draggable: false, onerror: (e) => { e.target.style.visibility = "hidden"; } }));
+        const at = old?.el.contains(document.activeElement) && document.activeElement.classList[0];
         old?.el.replaceWith(el);
+        if (at) el.querySelector(`.${at}`)?.focus({ preventScroll: true });                             // the keyboard stays where it was
         this.rows.set(v.path, { el, key, img: el.querySelector("img") });
       }
       if (this.list.children[i] !== el) this.list.insertBefore(el, this.list.children[i] || null);
@@ -1291,18 +1363,24 @@ class Panel {
     if (v.error) { line = v.error; bad = true; }
     if (r?.state === "queued") line = "Waiting";
     if (r?.state === "running") line = `${pct}%, ${r.stage[0].toLowerCase()}${r.stage.slice(1).replace("3d", "3D")}`;
-    if (r?.state === "done") line = `Done in ${clock(r.seconds)}`;
+    if (r?.state === "done") line = `Done in ${lasted(r.seconds)}`;
     if (r?.state === "failed") { line = "Failed"; bad = true; }
     if (r?.state === "cancelled") line = "Stopped";
-    const busy = r?.state === "queued" || r?.state === "running";
-    return h("li", { class: `h3d-row${r ? ` h3d-${r.state}` : ""}`, "aria-current": v.path === this.sel ? "true" : null, title: v.path },
-      h("button", { type: "button", class: "h3d-pick", onclick: () => {
+    const busy = active(r), many = this.videos.length > 1, on = v.on !== false && !v.error, tick = many && r?.state !== "running" && h("input", { type: "checkbox", class: "h3d-tick",
+      disabled: !!v.error, checked: on, "aria-label": `Run ${v.name}`, title: r?.state === "queued" ? "Take it out of the queue" : on ? "Runs with the next Run. Shift-click for several" : "Tick to run it. Shift-click for several",
+      onclick: (x) => this.tickOne(v, tick.checked, x.shiftKey) });
+    return h("li", { class: `h3d-row${r ? ` h3d-${r.state}` : ""}${many && !on && r?.state !== "done" ? " h3d-off" : ""}`, "aria-current": v.path === this.sel ? "true" : null, title: v.path },
+      h("button", { type: "button", class: "h3d-pick", onclick: (x) => {
+        if (many && (x.ctrlKey || x.metaKey || x.shiftKey)) return this.tickOne(v, x.shiftKey || !on, x.shiftKey);
         this.select(v.path, r?.state === "running" ? "live" : this.best(r), true);
         if (mon.on && typeof this.tab === "number") this.result.play().catch(() => {});
       } },
         img, h("b", {}, v.name), h("small", { class: bad ? "h3d-bad" : "" }, line)),
       r?.state === "running" && h("progress", { max: 100, value: pct, "aria-label": `${v.name} progress` }),
+      tick,
       h("div", { class: "h3d-tools" },
+        r?.state === "running" && [...runs.values()].filter(active).length > 1 ? h("button", { type: "button", class: "h3d-icon", title: "Stop this one and go on with the next",
+          onclick: () => stopOne(v.path) }, icon("stop")) : null,
         r?.state === "done" && r.folder ? h("button", { type: "button", class: "h3d-icon", title: "Open the folder with the results",
           onclick: () => call("open", { path: r.folder }).catch((x) => { this.errors = [x.message]; this.render(); }) }, icon("folder")) : null,
         busy ? null : h("button", { type: "button", class: "h3d-icon", title: "Remove from the list", onclick: () => this.remove(v) }, icon("x"))));
@@ -1336,7 +1414,7 @@ const METERS = [
   { name: "RAM", share: (x) => x.ram / x.ram_total, text: (x) => `${size(x.ram)} of ${size(x.ram_total)} GB`, sub: (x) => `ComfyUI uses ${size(x.own)} GB` },
   { name: "CPU", share: (x) => (x.cpu == null ? null : x.cpu / 100), text: (x) => `${Math.round(x.cpu)}%` },
 ];
-let asking = false;
+let asking = false, asked = 0;
 // the Owl3D Shift 3D monitor: a window on it shows what is selected here (shift3d.py, shift.html)
 const mon = { here: false, on: false, busy: null, asked: 0 };
 async function askMonitor() {
@@ -1365,13 +1443,15 @@ async function watch() {                     // once a second, while there is so
   if (busy) for (const p of open) p.render();
   if (open.length && !mon.busy && !document.hidden && Date.now() - mon.asked > (mon.on ? 1500 : 5000)) askMonitor();
   if (mon.on) open[0]?.tellMonitor();
-  if (asking || document.hidden || !(busy || open.some((p) => p.group === "Progress"))) return;
+  // ComfyUI keeps the readings (stats.py) as long as somebody asks now and then, so the charts don't start again after another tab
+  if (asking || document.hidden || !open.length || (Date.now() - asked < 10000 && !open.some((p) => p.group === "Progress"))) return;
   asking = true;
+  asked = Date.now();
   try {
-    const x = { ...(await call("stats")), at: Date.now() };
-    if (samples.length && x.at - samples[samples.length - 1].at > 5000) samples.length = 0;            // a pause: start again
-    samples.push(x);
-    if (samples.length > KEEP + 1) samples.shift();
+    const at = samples[samples.length - 1]?.at || 0, r = await call(`stats?since=${at}`);
+    if (!r.first || r.first > at + 3000) samples.length = 0;            // a break: only what came after it
+    samples.push(...r.samples);
+    while (samples.length && samples[0].at < samples[samples.length - 1].at - KEEP * 1000) samples.shift();
   } catch { samples.length = 0; }
   asking = false;
   for (const p of open) if (p.group === "Progress") p.drawMeters();
@@ -1406,25 +1486,69 @@ async function filesChanged() {              // a new model file: refresh the li
 const redraw = () => { for (const p of panels) if (p.shown) p.render(); };
 
 // ------------------------------------------------------------------------------------------------ running
-async function stopAll() {
+const post = (path, body) => api.fetchApi(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+const mine = (j) => Object.values(j[2] || {}).some((n) => n.class_type === TYPE);
+const pathsOf = (j) => Object.values(j[2] || {}).filter((n) => n.class_type === TYPE).flatMap((n) => String(n.inputs?.source ?? "").split("\n")
+  .filter((l) => l.trim() && !l.startsWith("# ")).map((l) => l.split("\t")[0]));
+function unqueue(path) {                     // back to what it was before it waited
+  const r = runs.get(path);
+  if (r?.state !== "queued") return;
+  if (r.was) runs.set(path, r.was); else runs.delete(path);
+  if (r.id) post("/queue", { delete: [r.id] }).catch(() => {});
+}
+async function stopOne(path) {
   const q = await (await api.fetchApi("/queue")).json();
-  const mine = (j) => Object.values(j[2] || {}).some((n) => n.class_type === TYPE);
-  const ids = (q.queue_pending || []).filter(mine).map((j) => j[1]);
-  const post = (path, body) => api.fetchApi(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  for (const j of (q.queue_running || []).filter((x) => pathsOf(x).some((p) => sameFile(p, path)))) await post("/interrupt", { prompt_id: j[1] });
+}
+async function stopAll() {
+  for (const [path, r] of [...runs]) if (r.state === "queued") unqueue(path);       // first, so a batch being queued stops too
+  const q = await (await api.fetchApi("/queue")).json(), ids = (q.queue_pending || []).filter(mine).map((j) => j[1]);
   if (ids.length) await post("/queue", { delete: ids });
   for (const j of (q.queue_running || []).filter(mine)) await post("/interrupt", { prompt_id: j[1] });
-  for (const r of runs.values()) if (r.state === "queued") r.state = "cancelled";
+  redraw();
+}
+function finished(path, ended) {             // a video that is ready isn't run again unless it is ticked again
+  let there = false;
+  for (const p of panels) for (const v of p.videos) if (sameFile(v.path, path)) {
+    there = true;
+    if (v.on !== false) { v.on = false; p.commit(); }
+  }
+  if (!there) late.add(path.toLowerCase());
+  try { localStorage.setItem("h3depth.seen", String(Math.max(ended || 0, +localStorage.getItem("h3depth.seen") || 0))); } catch { /* private window */ }
+}
+async function restore() {                   // the page was opened again, or ComfyUI was gone for a moment: how far is everything?
+  let got, q, seen = 0;
+  try { [got, q] = await Promise.all([call("runs"), api.fetchApi("/queue").then((r) => r.json())]); } catch { return; }
+  try { seen = +localStorage.getItem("h3depth.seen") || 0; } catch { /* private window */ }
+  const working = (q.queue_running || []).filter(mine), waits = (q.queue_pending || []).filter(mine), now = new Set([...working, ...waits].flatMap(pathsOf).map((p) => p.toLowerCase()));
+  if (now.size && ![...runs.values()].some(active)) batch++;
+  for (const [path, r] of [...runs]) if (active(r) && !now.has(path.toLowerCase())) {
+    if (r.state === "queued") { if (r.id) unqueue(path); } else r.state = "cancelled";                  // without an id it is just being queued
+  }
+  for (const { age, ...r } of got.runs) {
+    const old = runs.get(r.path);
+    if (r.state === "running" && !working.length) r.state = "cancelled";
+    if (old && old.state === r.state && r.state !== "running" && (r.ended || 0) <= (old.ended || 0)) continue;
+    if (old?.state === "queued" && r.state !== "running") continue;
+    runs.set(r.path, { ...old, ...r, at: performance.now() - age * 1000, batch: r.state === "running" ? batch : old?.batch, job: old?.job || ++jobs });
+    if (r.state === "done" && r.ended > seen) finished(r.path, r.ended);
+  }
+  for (const j of waits) for (const path of pathsOf(j)) {
+    const { was, ...old } = runs.get(path) || {};
+    if (!active(old)) runs.set(path, { state: "queued", id: j[1], batch, view: old.view, files: old.files, was: old.state ? old : null });
+  }
   redraw();
 }
 let turn = Promise.resolve();
+let lastId = null;                           // ComfyUI's number for the job queued last
 let refused = "";                            // why ComfyUI would not start the last job, in its own words
 function why(e) {
   const r = e?.response || {}, first = Object.values(r.node_errors || {}).flatMap((n) => n.errors || [])[0];
   return first ? [first.details, first.message].filter(Boolean)[0] : r.error?.message || e?.message || "";
 }
 function hookRun() {
-  const run = app.queuePrompt.bind(app), post = api.queuePrompt.bind(api);
-  api.queuePrompt = (...a) => post(...a).catch((e) => { refused = why(e); throw e; });
+  const run = app.queuePrompt.bind(app), send = api.queuePrompt.bind(api);
+  api.queuePrompt = (...a) => send(...a).then((r) => { lastId = r?.prompt_id ?? null; return r; }, (e) => { refused = why(e); throw e; });
   app.queuePrompt = (number, count = 1, options) => {
     const nodes = (app.rootGraph || app.graph)?._nodes?.filter((n) => n.type === TYPE && n.mode === 0) || [];
     const panel = nodes.length === 1 ? nodes[0].h3d : null;
@@ -1435,21 +1559,27 @@ function hookRun() {
     }
     if (!panel) return run(number, count, options);
     const go = async () => {                 // one job per video, in the list's order (reversed for "run first")
-      let files = panel.videos.filter((v) => !v.error), ok = true;
-      for (const { path } of files) {
-        const r = runs.get(path);
-        if (r?.state !== "running") runs.set(path, { state: "queued", view: r?.view, files: r?.files });    // still there to watch
+      let files = panel.todo(), ok = true;
+      panel.errors = files.length ? [] : [[...runs.values()].some(active) ? "Every ticked video is in the queue already." : "Tick a video to run it."];
+      if (files.length && ![...runs.values()].some(active)) batch++;
+      for (const { path } of files) {        // the last results are still there to watch
+        const { was, ...old } = runs.get(path) || {};
+        runs.set(path, { state: "queued", batch, view: old.view, files: old.files, was: old.state ? old : null });
       }
       redraw();
+      if (!files.length) return false;
       if (number === -1) files = files.reverse();
       for (const v of files) {
         const f = v.path;
-        if (runs.get(f)?.state === "cancelled") continue;
+        if (runs.get(f)?.state !== "queued") continue;                  // unticked or stopped meanwhile
+        lastId = null;
         current = panel.line(v);
         refused = "";
         let fine = false;
         try { fine = await run(number, count, options); } finally {
           current = null;
+          const r = runs.get(f);
+          if (fine && active(r)) r.id = lastId; else if (fine && lastId && r?.state !== "done" && r?.state !== "failed") post("/queue", { delete: [lastId] }).catch(() => {});
           if (!fine) { ok = false; if (runs.get(f)?.state === "queued") runs.set(f, { state: "failed", error: refused || "ComfyUI could not start it." }); }
         }
         redraw();
@@ -1497,15 +1627,16 @@ app.registerExtension({
     api.addEventListener("h3depth.status", ({ detail }) => {
       const old = runs.get(detail.path);
       detail.at = performance.now();
-      runs.set(detail.path, detail.state === "running" && old?.state !== "running" ? { view: old?.view, files: old?.files, ...detail, job: ++jobs } : { ...old, ...detail });
+      runs.set(detail.path, detail.state === "running" && old?.state !== "running" ? { view: old?.view, files: old?.files, id: old?.id, batch: old?.batch ?? batch, ...detail, job: ++jobs } : { ...old, ...detail });
+      if (detail.state === "done") finished(detail.path, detail.ended);
       for (const p of panels) if (p.shown) p.status(detail.path);
     });
     api.addEventListener("b_preview_with_metadata", ({ detail }) => {      // the live depth, drawn after every part
-      const mine = [...panels].filter((p) => String(detail.displayNodeId ?? detail.nodeId) === String(p.node.id));
-      if (mine.length) for (const [path, r] of runs) if (r.state === "running") {
+      const mine1 = [...panels].filter((p) => String(detail.displayNodeId ?? detail.nodeId) === String(p.node.id));
+      if (mine1.length) for (const [path, r] of runs) if (r.state === "running") {
         const old = r.preview;
         r.preview = URL.createObjectURL(detail.blob);
-        for (const p of mine) if (p.shown) p.status(path);
+        for (const p of mine1) if (p.shown) p.status(path);
         if (old) setTimeout(() => URL.revokeObjectURL(old), 1000);
       }
     });
@@ -1527,6 +1658,8 @@ app.registerExtension({
       for (const r of runs.values()) if (r.state === "running") r.state = "cancelled";
       redraw();
     });
+    api.addEventListener("reconnected", restore);
+    restore();
     try { info = await call("info"); } catch { info = null; }
     for (const p of panels) p.sync();
     await checkFiles();

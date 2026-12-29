@@ -1,7 +1,7 @@
 [project]
 name = "h3depth"
 description = "Monocular depth estimation for video, with automatic 3D, made with MiniMax H3. One step, videos of any length, 16-bit depth, on a 16 GB graphics card. Opens as an app and downloads its own models."
-version = "1.0.3"
+version = "1.0.4"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
 dependencies = ["imageio-ffmpeg>=0.6.0"]

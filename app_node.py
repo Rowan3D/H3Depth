@@ -7,12 +7,15 @@ The panel queues one job per video; a job with several videos (API) goes through
 not stop the rest. The work itself is done by the modular nodes in nodes_video.py."""
 from __future__ import annotations
 
+import ctypes
 import logging
 import os
 import re
 import shutil
+import sys
 import time
 import uuid
+from collections import OrderedDict
 
 import comfy.model_management as mm
 import folder_paths
@@ -50,9 +53,12 @@ def folder_videos(folder: str) -> list[str]:
 
 def expand(source: str) -> list[tuple]:
     """one path per line -> (video file, start, end); folders become their videos; duplicates dropped. A line can carry
-    its own part of the video after tabs: path<TAB>start<TAB>end. Without it start and end are None (= the node's)."""
+    its own part of the video after tabs: path<TAB>start<TAB>end. Without it start and end are None (= the node's).
+    A line that starts with "# " is a video that is not ticked in the panel: it is skipped."""
     out, seen = [], set()
     for line in str(source).splitlines():
+        if line.startswith("# "):
+            continue
         p, start, end = (line.split("\t") + [None, None])[:3]
         p = p.strip().strip('"').strip()
         if not p:
@@ -130,12 +136,45 @@ def _view_item(path: str) -> dict:
     return {"filename": os.path.basename(p), "subfolder": sub, "type": "temp"}
 
 
+_RUNS: OrderedDict = OrderedDict()                                      # path -> its last news, for a page that is opened again
+
+
+def runs() -> list[dict]:
+    """the last news about every video since ComfyUI started, with its age in seconds"""
+    now = time.monotonic()
+    return [{**{k: v for k, v in r.items() if k != "_at"}, "age": now - r["_at"]} for r in list(_RUNS.values())]
+
+
 def _send(event: dict) -> None:
+    old = _RUNS.pop(event["path"], {})
+    if event["state"] == "running" and old.get("state") != "running":   # a new run; the last results stay to watch
+        old = {k: old[k] for k in ("view", "files") if k in old}
+    if event["state"] in ("done", "failed", "cancelled"):
+        event["ended"] = time.time()
+    _RUNS[event["path"]] = {**old, **event, "_at": time.monotonic()}
+    while len(_RUNS) > 300:
+        _RUNS.popitem(last=False)
     try:
+        from . import stats
+        stats.watch()                                                   # the charts keep going without the page
         from server import PromptServer
         PromptServer.instance.send_sync("h3depth.status", event)
     except Exception:  # noqa: BLE001 - the panel's status only
         pass
+
+
+class _Awake:
+    """keeps Windows from going to sleep during a run (work on the graphics card alone doesn't); the screen may turn off"""
+
+    def _set(self, flags):
+        if sys.platform == "win32":
+            ctypes.windll.kernel32.SetThreadExecutionState(ctypes.c_uint(flags))
+
+    def __enter__(self):
+        self._set(0x80000001)                                           # ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+
+    def __exit__(self, *_):
+        self._set(0x80000000)
 
 
 # seconds per million pixels of one frame on an RTX 4080: only for the time left until a step has been timed here
@@ -315,6 +354,9 @@ class H3DepthApp:
             "show_focus": ("BOOLEAN", {"default": False, **adv}),
             "fast_decoder": ("BOOLEAN", {"default": True, **adv,
                                          "tooltip": "Runs the video decoder in INT8. Off = the original fp16."}),
+            "max_side": ("INT", {"default": 0, "min": 0, "max": 8192, "step": 2, **adv,
+                                 "tooltip": "Size limit: bigger videos are worked on and saved with at most this longest "
+                                            "side. 1920 makes 3840x2160 into 1920x1080. 0 = no limit."}),
         }, "hidden": {"unique_id": "UNIQUE_ID"}}
 
     RETURN_TYPES = ()
@@ -334,7 +376,7 @@ class H3DepthApp:
     def VALIDATE_INPUTS(cls, source):                                   # only source: ComfyUI repeats the message for
         try:                                                            # every input named here. The rest: see _one
             if not expand(source):
-                return "Add a video or a folder first."
+                return "Tick a video to run it." if str(source).strip() else "Add a video or a folder first."
         except Exception as e:  # noqa: BLE001 - shown to the user
             return str(e)
         return True
@@ -366,7 +408,8 @@ class H3DepthApp:
             t0 = time.perf_counter()
             try:
                 part = {} if start is None else {"start_time": start, "end_time": end or "end"}
-                made, frames, steps = self._one(f, info, unique_id, **{**kw, **part})
+                with _Awake():
+                    made, frames, steps = self._one(f, info, unique_id, **{**kw, **part})
             except mm.InterruptProcessingException:
                 _send({**info, "state": "cancelled"})
                 raise
@@ -394,7 +437,7 @@ class H3DepthApp:
              edge_fix, grow_near, stereo_long_side, inpaint_size, crf, unet_name, lora_name, vae_name, depth_head,
              inpaint_model, width=0, height=0, auto_strength=False, strength_min=1.0, strength_max=8.0,
              auto_convergence=False, auto_mode=MODES[0], auto_stability="medium", edge_guard=False, show_strength=False,
-             show_convergence=False, show_focus=False, fast_decoder=True):
+             show_convergence=False, show_focus=False, fast_decoder=True, max_side=0):
         if not (save_depth or save_compare or save_preview or save_png or STEREO[stereo]):
             raise ValueError("Nothing to save: turn on at least one output.")
         d = out_dir(path, save_to, output_folder, custom_folder)
@@ -406,6 +449,11 @@ class H3DepthApp:
         debug = {k for k, on in (("latents", debug_overlay), ("strength", show_strength and STEREO[stereo]),
                                  ("convergence", show_convergence and STEREO[stereo]), ("focus", show_focus and STEREO[stereo])) if on}
         video = H3LoadVideo().load("", start_time, end_time, frame_rate, path_override=path)["result"][0]    # at the end
+        if max_side:                                                    # the readers scale while decoding
+            max_side = max(256, max_side)
+            long_side, stereo_long_side = min(long_side, max_side), min(stereo_long_side or max_side, max_side)
+            s = min(1.0, max_side / max(width, height, 1))
+            width, height = width * s, height * s
         if width and height:
             video["size"] = [max(32, round(width / 32) * 32), max(32, round(height / 32) * 32)]
         W, H = video.get("size") or processing_size(video["width"], video["height"], long_side)
@@ -421,7 +469,7 @@ class H3DepthApp:
             ("Saving depth video", out, save_preview or not (save_compare or STEREO[stereo])),
             (three, w3 * h3 / 1e6 * n, STEREO[stereo])) if on], n,
             {"size": [W, H], "scale": 2 if depth_2x else 1, "window": window_frames, "overlap": _frames_of(context),
-             "motion": motion_detail, "folder": d, "free": shutil.disk_usage(d).free}, cost)
+             "motion": motion_detail, "three": [w3, h3] if STEREO[stereo] else None, "folder": d, "free": shutil.disk_usage(d).free}, cost)
         run.begin("Loading the models")
         pipe = self._pipe(unet_name, lora_name, vae_name, depth_head, depth_2x, fast_decoder)
         packing = next(k for k, v in _packing().items() if v == MOTION[motion_detail])

@@ -12,7 +12,8 @@ browser running on the same computer, and only to ComfyUI's own page there (safe
   GET  /h3depth/info                              which optional model files are installed
   GET  /h3depth/models                            the missing model files and running downloads
   POST /h3depth/download  {key, stop}             fetch one of them (downloads.py's list only), or stop
-  GET  /h3depth/stats                             load, temperature and memory of the computer right now
+  GET  /h3depth/stats     ?since=                 load, temperature and memory of the computer, one reading a second
+  GET  /h3depth/runs                              how far each video is or how it ended, for a page opened again
   POST /h3depth/swap      {path, crf}             save one of our 3D videos with the eyes the other way round
   POST /h3depth/open      {path}                  show a results folder in the file manager
   GET  /h3depth/monitor                           is an Owl3D Shift 3D monitor there, and is it showing our video
@@ -450,7 +451,18 @@ async def download(request):
 @routes.get("/h3depth/stats")
 async def stats(request):                                               # numbers only, so also for a phone on the network
     from . import stats as s
-    return web.json_response(await asyncio.to_thread(s.sample))
+    try:
+        at = float(request.query.get("since", 0))
+    except ValueError:
+        at = 0.0
+    return web.json_response(s.since(at))
+
+
+@routes.get("/h3depth/runs")
+@_local
+async def last_runs(request):
+    from .app_node import runs
+    return web.json_response({"runs": runs()})
 
 
 _SWAPS: dict = {}

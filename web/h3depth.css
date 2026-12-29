@@ -113,9 +113,11 @@ h3depth-host { display: block; width: 100%; height: 100%; }
 .h3d-facts { display: grid; gap: 7px; margin: 0; }
 .h3d-facts > div { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 12px; align-items: baseline; }
 .h3d-meter { --data: color-mix(in srgb, var(--primary-background, #0b8ce9) 82%, var(--ink)); display: grid; gap: 4px; }
-.h3d-meter > div:first-child { display: flex; justify-content: space-between; gap: 12px; }
+.h3d-meter > div:first-child { display: flex; align-items: baseline; gap: 12px; }
+.h3d-meter > div:first-child small { margin-left: auto; }
+.h3d-meter > small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .h3d-meter output { font-variant-numeric: tabular-nums; }
-.h3d-meter small:empty { display: none; }
+.h3d-meter > small:empty { display: none; }
 .h3d-plot { position: relative; height: 34px; border-radius: 5px; background: var(--well); overflow: hidden; }
 .h3d .h3d-plot svg { display: block; width: 100%; height: 100%; color: var(--data); }
 .h3d-plot path { fill: none; stroke: currentColor; stroke-width: 1.7; vector-effect: non-scaling-stroke; }
@@ -167,6 +169,18 @@ h3depth-host { display: block; width: 100%; height: 100%; }
 .h3d-videos > header button { display: inline-flex; align-items: center; gap: 6px; }
 .h3d-list { list-style: none; margin: 0; padding: 2px; display: flex; gap: 8px; overflow: auto hidden; scrollbar-width: thin; }
 .h3d-row { position: relative; flex: none; width: 148px; border-radius: 9px; background: var(--well); }
+.h3d-row.h3d-off :is(img, b, small) { opacity: .45; }
+.h3d .h3d-tick { appearance: none; width: 22px; height: 22px; margin: 0; border-radius: 6px; border: 1.5px solid #fffc; background: #000a center / 16px no-repeat; cursor: pointer; flex: none; }
+.h3d .h3d-tick:hover:not(:disabled) { border-color: #fff; background-color: #000; }
+.h3d .h3d-tick:is(:checked, :indeterminate) { border-color: transparent; background-color: var(--hot);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5'/%3E%3C/svg%3E"); }
+.h3d .h3d-tick:indeterminate { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3' stroke-linecap='round'%3E%3Cpath d='M6 12h12'/%3E%3C/svg%3E"); }
+.h3d .h3d-tick:disabled { opacity: .4; cursor: default; }
+.h3d-row > .h3d-tick { position: absolute; top: 6px; left: 6px; }
+.h3d-every { display: grid; margin-right: 4px; }
+.h3d .h3d-every .h3d-tick { background-color: var(--well); border-color: color-mix(in srgb, var(--ink) 40%, transparent); }
+.h3d .h3d-every .h3d-tick:is(:checked, :indeterminate) { background-color: var(--hot); border-color: transparent; }
+.h3d-limit { display: grid; gap: 7px; } .h3d-limit > span small { display: block; }
 .h3d-row[aria-current] { box-shadow: 0 0 0 2px var(--hot); }
 .h3d .h3d-pick { display: grid; width: 100%; padding: 0 0 7px; background: none; border-radius: 9px; text-align: left; overflow: hidden; }
 .h3d-pick img { width: 100%; height: 74px; object-fit: cover; background: var(--well2); margin-bottom: 6px; }
