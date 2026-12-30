@@ -1,6 +1,6 @@
 # H3Depth for ComfyUI
 
-**Monocular depth estimation for videos and images, with steady, detailed depth and automatic 3D, made with [MiniMax H3](https://huggingface.co/MiniMaxAI/MiniMax-H3).** This repo has the ComfyUI app and nodes. The models, more examples and how it was made are on Hugging Face:
+**Monocular depth estimation for video, with steady, detailed depth and automatic 3D, made with [MiniMax H3](https://huggingface.co/MiniMaxAI/MiniMax-H3).** This repo has the ComfyUI app and nodes. The models, more examples and how it was made are on Hugging Face:
 
 **[Models and examples: huggingface.co/Rowan3D/H3Depth](https://huggingface.co/Rowan3D/H3Depth)**
 
