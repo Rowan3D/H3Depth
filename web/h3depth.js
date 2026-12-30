@@ -499,7 +499,7 @@ class Panel {
     const files = card("Files to save", h("div", { class: "h3d-pairs" },
       this.toggle("save_compare", "Side by side", "With the video, .mp4"), this.toggle("save_depth", "16-bit depth", "Lossless, .mkv"),
       this.toggle("save_preview", "Depth video", "8-bit, .mp4"), this.toggle("save_png", "PNG frames", "16-bit")),
-      h("p", { class: "h3d-hint" }, "Pictures are always saved as .png."),
+      h("p", { class: "h3d-hint" }, "Pictures are saved as .png. The model is made for video, so their quality varies."),
       this.choice("frame_rate", "Frame rate", "24 fps is quicker for 50 or 60 fps videos"),
       h("div", { class: "h3d-pairs" }, this.toggle("audio", "Keep the sound"), this.toggle("invert", "Invert depth", "Near = dark")));
     this.dest = h("small", { class: "h3d-hint h3d-dest" });

@@ -456,7 +456,8 @@ class H3LoadImage:
     FUNCTION = "load"
     CATEGORY = "H3 depth"
     DESCRIPTION = ("A picture for H3 Video Depth (long), in place of H3 Load Video. H3 Save Depth and H3 Save 3D then save pictures "
-                   "(.png) too.")
+                   "(.png) too. The model is trained on video, so picture quality varies: for images only, a model made for images is a "
+                   "better choice.")
 
     @classmethod
     def IS_CHANGED(cls, image, path_override=""):
