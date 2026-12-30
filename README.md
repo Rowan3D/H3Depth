@@ -10,7 +10,7 @@
 
 - **One step** per part of the video, on a 16 GB graphics card
 - **Videos of any length,** and whole folders in one go
-- **Pictures too:** JPG, PNG, WebP, AVIF, TIFF, BMP, GIF, JPEG XL, JPEG 2000, PSD, TGA, DDS, EXR, HDR and more. Depth is saved as 16-bit PNG, and 3D as PNG. The model is trained on video, not on single images, so the quality of pictures varies. If you only need depth for images, a model made for images is a better choice.
+- **Pictures too:** JPG, PNG, WebP, AVIF, TIFF, BMP, GIF, JPEG XL, JPEG 2000, PSD, TGA, DDS, EXR, HDR and more. Depth is saved as 16-bit PNG, and 3D as PNG. The model is trained on video, not on single images, so the quality of pictures varies. It is built on the MiniMax H3 video model. It doesn't use the newer image model, [MiniMax-H3-Image](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image), and wasn't trained on it. If you only need depth for images, a model made for images is a better choice.
 - **16-bit depth** as lossless video or PNG frames, with an optional 2x resolution pass
 - **3D video** with automatic strength and convergence for each shot
 - **Downloads its own models** from inside the app
