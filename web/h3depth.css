@@ -73,9 +73,11 @@ h3depth-host { display: block; width: 100%; height: 100%; }
 .h3d-player { position: absolute; inset: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto; background: #000; }
 .h3d-picture { position: relative; min-height: 0; }
 .h3d-other { pointer-events: none; background: #000; }
-.h3d-player > .h3d-line { padding: 7px 10px; gap: 10px; background: var(--bg); }
-.h3d-player input[type=range] { flex: 1 1 60px; min-width: 40px; accent-color: var(--hot); height: 16px; margin: 0; cursor: pointer; }
+.h3d-player > .h3d-line { flex-wrap: wrap; padding: 7px 10px; gap: 6px 10px; background: var(--bg); }
+.h3d-player input[type=range] { flex: 1 1 90px; min-width: 40px; accent-color: var(--hot); height: 16px; margin: 0; cursor: pointer; }
 .h3d-player .h3d-seg { flex: none; }
+.h3d-sound { display: flex; align-items: center; gap: 2px; flex: none; }
+.h3d .h3d-sound .h3d-volume { flex: none; width: 64px; min-width: 0; height: 16px; margin: 0; accent-color: var(--hot); cursor: pointer; }
 .h3d-player .h3d-seg button { padding: 4px 10px; }
 
 /* saved 3D videos */
@@ -243,7 +245,7 @@ h3depth-host { display: block; width: 100%; height: 100%; }
   .h3d-full .h3d-settings { overflow: visible; }
 }
 @container h3d (max-width: 480px) {
-  .h3d-cut, .h3d-player > .h3d-line { flex-wrap: wrap; } .h3d-line .h3d-hint { display: none; }
+  .h3d-cut { flex-wrap: wrap; } .h3d-line .h3d-hint { display: none; }
 }
 
 /* controls */
@@ -280,6 +282,10 @@ h3depth-host { display: block; width: 100%; height: 100%; }
 .h3d-browse nav { overflow: auto; padding: 8px; border-right: 1px solid var(--line); display: grid; align-content: start; gap: 1px; }
 .h3d-browse nav button { background: none; text-align: left; overflow: hidden; text-overflow: ellipsis; padding: 6px 10px; }
 .h3d-browse nav button[aria-current] { background: var(--well2); }
+.h3d-browse nav button.h3d-main { background: var(--hot); text-align: center; margin-bottom: 6px; }
+.h3d-place { display: flex; align-items: center; min-width: 0; }
+.h3d-place > :first-child { flex: 1; min-width: 0; }
+.h3d .h3d-place .h3d-icon { flex: none; padding: 5px; }
 .h3d-files { overflow: auto; padding: 8px; display: grid; align-content: start; gap: 1px; }
 .h3d-files > p { padding: 10px; }
 .h3d .h3d-file { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 7px; background: none; text-align: left; cursor: pointer; min-width: 0; }

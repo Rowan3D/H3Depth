@@ -142,6 +142,12 @@ function recent(add) {
 }
 
 // ------------------------------------------------------------------------------------------------ folder browser
+const WINDOW = "Pick the folder in the window that just opened. It may be behind this one.";
+async function allow(ask) {                  // opens the system's folder window -> the folder picked there, or null
+  const { folder } = await call("allow", ask);
+  if (folder) for (const p of [...panels]) if (p.videos.some((v) => v.blocked)) await p.reopen();
+  return folder;
+}
 // mode "videos": resolves to a list of files / folders to add; mode "folder": to one folder
 function browse(mode, start, heading) {
   return new Promise((resolve) => {
@@ -150,6 +156,12 @@ function browse(mode, start, heading) {
     const path = h("input", { type: "text", spellcheck: false, "aria-label": "Folder path",
       onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); go(path.value); } } });
     const places = h("nav", { "aria-label": "Places" });
+    const more = h("button", { type: "button", class: "h3d-main", title: "H3Depth only reads and saves in folders you allow", onclick: async () => {
+      more.disabled = true;
+      note.textContent = WINDOW;
+      try { const f = await allow({ start: at?.path || "" }); note.textContent = ""; if (f) await go(f); } catch (e) { note.textContent = e.message; }
+      more.disabled = false;
+    } }, "Allow a folder");
     const list = h("div", { class: "h3d-files" });
     const note = h("p", { class: "h3d-hint" });
     const up = h("button", { type: "button", class: "h3d-icon", title: "Up one folder", onclick: () => go(at.parent) }, icon("up"));
@@ -195,8 +207,11 @@ function browse(mode, start, heading) {
       picked.clear();
       path.value = at.path;
       up.disabled = !at.parent;
-      places.replaceChildren(...at.places.map((q) => h("button", { type: "button", title: q.path,
-        "aria-current": q.path === at.path ? "true" : null, onclick: () => go(q.path) }, q.name)));
+      places.replaceChildren(more, ...at.places.map((q) => h("div", { class: "h3d-place" }, h("button", { type: "button", title: q.path,
+        "aria-current": q.path === at.path ? "true" : null, onclick: () => go(q.path) }, q.name),
+      q.mine ? h("button", { type: "button", class: "h3d-icon", title: `Don't allow ${q.path} any more`, onclick: async () => {
+        try { await call("forget", { path: q.path }); for (const p of [...panels]) if (p.videos.length) await p.reopen(); await go(""); } catch (e) { note.textContent = e.message; }
+      } }, icon("x")) : null)));
       list.replaceChildren(
         ...at.folders.map((f) => h("button", { type: "button", class: "h3d-file", onclick: () => go(f.path) },
           icon("folder"), h("span", {}, f.name), icon("chevron"))),
@@ -509,8 +524,14 @@ class Panel {
         const r = await browse("folder", this.get("custom_folder") || this.videos[0]?.folder);
         if (r) this.set("custom_folder", r[0]);
       } }, "Browse"));
+    this.letOut = h("button", { type: "button", class: "h3d-main", hidden: true, onclick: async () => {
+      const dir = this.get("custom_folder"), got = await this.letIn({ start: dir });
+      this.asked = null;
+      if (got && !(await call(`allowed?path=${encodeURIComponent(dir)}`).catch(() => ({}))).ok) this.set("custom_folder", got);
+      this.sync();
+    } }, "Allow this folder");
     const where = card("Save in", this.segment("save_to", [[SAVE.comfy, "ComfyUI"], [SAVE.video, "Next to video"],
-      [SAVE.other, "Other folder"]], "Save in"), this.outFolder, this.custom, this.dest);
+      [SAVE.other, "Other folder"]], "Save in"), this.outFolder, this.custom, this.dest, this.letOut);
 
     // 3D
     this.stereoHint = h("small", { class: "h3d-hint" });
@@ -646,7 +667,7 @@ class Panel {
       return b;
     };
     this.playBtn = h("button", { type: "button", class: "h3d-icon h3d-play", onclick: () => this.play() });
-    this.muteBtn = h("button", { type: "button", class: "h3d-icon", onclick: () => { this.video.muted = !this.video.muted; this.playing(); } });
+    const sound = this.soundOf(this.video);
     this.clock = h("output", {});
     this.film = h("div", { class: "h3d-film" });
     this.before = h("i", { class: "h3d-shade" });
@@ -679,10 +700,31 @@ class Panel {
       this.setRange(k ? Math.min(r[0], t - 0.25) : t, k ? t : Math.max(r[1], t + 0.25), true);
       this.tick(true);
     } }, text);
-    this.timeline = h("div", { class: "h3d-timeline" }, h("div", { class: "h3d-line" }, this.playBtn, this.muteBtn, this.clock, h("span", { class: "h3d-gap" }),
+    this.timeline = h("div", { class: "h3d-timeline" }, h("div", { class: "h3d-line" }, this.playBtn, sound, this.clock, h("span", { class: "h3d-gap" }),
       this.partNote, h("label", { class: "h3d-toggle h3d-whole" }, h("span", {}, "Whole video"), this.wholeBox)), this.track,
       h("div", { class: "h3d-line h3d-cut" }, h("div", { class: "h3d-line" }, h("label", {}, "Start", this.times[0]), mark(0, "Start here")), this.toAll,
         h("div", { class: "h3d-line" }, mark(1, "End here"), h("label", {}, "End", this.times[1]))));
+  }
+  soundOf(v) {                               // sound on / off and the volume, which both players share
+    let was = null;
+    const btn = h("button", { type: "button", class: "h3d-icon", onclick: () => {
+      if (v.muted || !v.volume) { v.muted = false; if (!v.volume) this.loud(0.5); } else v.muted = true;
+    } });
+    const bar = h("input", { type: "range", min: 0, max: 1, step: 0.01, class: "h3d-volume", "aria-label": "Volume", oninput: () => { v.muted = false; this.loud(+bar.value); } });
+    const show = () => {
+      const off = v.muted || !v.volume;
+      bar.value = off ? 0 : v.volume;
+      bar.title = `Volume ${Math.round(bar.value * 100)}%`;
+      if (off !== was) { was = off; btn.replaceChildren(icon(off ? "mute" : "sound")); btn.title = off ? "Sound on" : "Sound off"; }
+    };
+    v.addEventListener("volumechange", show);
+    try { v.volume = clamp(parseFloat(localStorage.getItem("h3depth.volume") ?? 1) || 0, 0, 1); } catch { /* private window */ }
+    show();
+    return h("div", { class: "h3d-sound" }, btn, bar);
+  }
+  loud(x) {
+    for (const v of [this.video, this.result]) v.volume = x;
+    try { localStorage.setItem("h3depth.volume", x); } catch { /* private window */ }
   }
   drag(e, move, end) {
     const box = this.track.getBoundingClientRect(), d = this.current?.duration || 0;
@@ -717,8 +759,6 @@ class Panel {
     const p = !this.video.paused;
     this.playBtn.replaceChildren(icon(p ? "pause" : "play"));
     this.playBtn.title = p ? "Pause" : "Play";
-    this.muteBtn.replaceChildren(icon(this.video.muted ? "mute" : "sound"));
-    this.muteBtn.title = this.video.muted ? "Sound on" : "Sound off";
     cancelAnimationFrame(this.raf);
     if (p) {
       const step = () => { this.loop(); this.raf = requestAnimationFrame(step); };
@@ -797,7 +837,7 @@ class Panel {
       const f = own ? { filename: own.name } : res[tab], pic = PICTURE.test(f.filename), disk = own ? own.path : pic && (r.files || []).find((x) => base(x) === f.filename);
       const url = api.apiURL(disk ? `/h3depth/video?path=${encodeURIComponent(disk)}` :
         `/view?filename=${encodeURIComponent(f.filename)}&subfolder=${encodeURIComponent(f.subfolder)}&type=${f.type}`);
-      this.playBtn2.hidden = this.muteBtn2.hidden = this.clock2.hidden = pic;
+      this.playBtn2.hidden = this.sound2.hidden = this.clock2.hidden = pic;
       this.seek2.style.visibility = pic ? "hidden" : "";                 // keeps its room
       this.pic = pic;
       if (this.result.getAttribute("src") !== url) this.result.src = url;
@@ -838,18 +878,18 @@ class Panel {
   // ---- the player for the results
   buildPlayer() {
     const v = this.result = h("video", { playsInline: true, loop: true, preload: "auto", onclick: () => this.playResult(), ondblclick: () => this.fullscreen(),
-      onplay: () => this.resultBar(), onpause: () => this.resultBar(), ontimeupdate: () => this.resultBar(), onvolumechange: () => this.resultBar(),
+      onplay: () => this.resultBar(), onpause: () => this.resultBar(), ontimeupdate: () => this.resultBar(),
       onloadeddata: () => { this.resultBar(); this.paint(); }, onseeked: () => this.paint() });
     this.other = h("canvas", { class: "h3d-other", hidden: true });
     this.playBtn2 = h("button", { type: "button", class: "h3d-icon h3d-play", onclick: () => this.playResult() });
-    this.muteBtn2 = h("button", { type: "button", class: "h3d-icon", onclick: () => { v.muted = !v.muted; } });
+    this.sound2 = this.soundOf(v);
     this.seek2 = h("input", { type: "range", min: 0, max: 1, step: "any", value: 0, "aria-label": "Position", oninput: () => { v.currentTime = +this.seek2.value * (v.duration || 0); } });
     this.clock2 = h("output", {});
     this.eyesBox = h("div", { class: "h3d-seg", role: "group", "aria-label": "Show the 3D as" }, Object.entries(EYES).map(([k, text]) =>
       h("button", { type: "button", onclick: () => { this.eyes = k; this.show(this.tab); } }, text)));
     this.swapBtn = h("button", { type: "button", onclick: () => this.saveSwapped() });
     this.player = h("div", { class: "h3d-player", hidden: true }, h("div", { class: "h3d-picture" }, v, this.other), h("div", { class: "h3d-line" },
-      this.playBtn2, this.muteBtn2, this.clock2, this.seek2, this.eyesBox, this.swapBtn,
+      this.playBtn2, this.sound2, this.clock2, this.seek2, this.eyesBox, this.swapBtn,
       h("button", { type: "button", class: "h3d-icon", title: "Full screen", onclick: () => this.fullscreen() }, icon("full"))));
     if (v.requestVideoFrameCallback) {       // every new picture, playing or not
       const next = () => { this.paint(); v.requestVideoFrameCallback(next); };
@@ -880,11 +920,6 @@ class Panel {
       this.playBtn2.now = p;
       this.playBtn2.replaceChildren(icon(p ? "pause" : "play"));
       this.playBtn2.title = p ? "Pause" : "Play";
-    }
-    if (this.muteBtn2.now !== v.muted) {
-      this.muteBtn2.now = v.muted;
-      this.muteBtn2.replaceChildren(icon(v.muted ? "mute" : "sound"));
-      this.muteBtn2.title = v.muted ? "Sound on" : "Sound off";
     }
     if (v.duration) this.seek2.value = v.currentTime / v.duration;
     this.clock2.textContent = `${clock(Math.floor(v.currentTime))} / ${clock(v.duration || 0)}`;
@@ -1123,6 +1158,11 @@ class Panel {
       ["output", ...String(this.get("output_folder")).split(/[\\/]/).filter(Boolean)].join(sep);
     this.dest.textContent = !dir ? "Pick a folder." :
       `${dir.replace(/[\\/]$/, "")}${sep}${(f?.name || "video.mp4").replace(/\.[^.]*$/, "")}_H3depth_001_…`;
+    const other = to === SAVE.other ? dir : "";
+    if (!other) { this.asked = null; this.letOut.hidden = true; } else if (other !== this.asked) {
+      this.asked = other;
+      call(`allowed?path=${encodeURIComponent(other)}`).then((r) => { if (this.asked === other) this.letOut.hidden = r.ok; }).catch(() => { this.letOut.hidden = true; });
+    }
     this.render();
   }
 
@@ -1258,11 +1298,14 @@ class Panel {
       } else ask.push({ kind: "file", name, files: [d.file], size: d.file.size, mtime: d.file.lastModified });
     }
     const early = this.errors;
+    await this.found(ask, direct, early);
+  }
+  async found(ask, direct, early, near = []) {     // adds the dropped files that are in allowed folders; the rest stays in this.missing
     let found = ask.map(() => null);
     if (ask.length) {
       try {
         found = (await call("locate", { items: ask.map(({ files, ...a }) => a),
-          recent: [...new Set([...this.videos.map((v) => v.folder), ...recent()])] })).paths;
+          recent: [...new Set([...near, ...this.videos.map((v) => v.folder), ...recent()])] })).paths;
       } catch (e) { early.push(e.message); }
     }
     const lost = ask.filter((_, i) => !found[i]);
@@ -1276,6 +1319,30 @@ class Panel {
     }
     this.errors = [...early, ...(ok.length ? this.errors.filter((e) => !early.includes(e)) : [])];
     this.render();
+  }
+  async letIn(ask) {                         // the system's folder window: what is picked there may be used from now on
+    this.busy = WINDOW;
+    this.errors = [];
+    this.render();
+    let got = null;
+    try { got = await allow(ask); } catch (e) { this.errors = [e.message]; }
+    this.busy = "";
+    this.render();
+    return got;
+  }
+  async allowMissing() {
+    const ask = this.missing, got = await this.letIn({ dropped: true });
+    if (!got || this.missing !== ask) return;
+    await this.found(ask, [], [], [got]);
+    if (this.missing) { this.errors = [`${this.missing[0].name} isn't in ${got}`]; this.render(); }
+  }
+  async reopen() {                           // what is allowed has changed: read the list again
+    for (const r of this.rows.values()) r.el.remove();                 // their pictures can be read now
+    this.rows.clear();
+    const at = this.sel;
+    this.sel = null;
+    await this.load(this.text1().split("\n"), false);
+    if (this.videos.some((w) => w.path === at)) this.select(at);
   }
   async copyMissing() {
     const files = this.missing.flatMap((m) => m.files), paths = [], bad = [];
@@ -1332,12 +1399,16 @@ class Panel {
     if (this.missing) {
       const names = this.missing.map((m) => m.name);
       kids.push(h("div", { class: "h3d-note", role: "alert" },
-        h("p", {}, `Couldn't tell where ${names.length === 1 ? names[0] : plural(names.length, "item")} is on this computer. `
-          + "Find it to be able to save next to it, or use a copy."),
-        h("div", {}, h("button", { type: "button", class: "h3d-main", onclick: () => this.pick() }, "Find it"),
+        h("p", {}, `${names.length === 1 ? names[0] : plural(names.length, "item")} ${names.length === 1 ? "isn't" : "aren't"} in a folder H3Depth may use. `
+          + "Allow the folder to be able to save next to it, or use a copy."),
+        h("div", {}, h("button", { type: "button", class: "h3d-main", disabled: !!this.busy, onclick: () => this.allowMissing() }, "Allow the folder"),
           h("button", { type: "button", onclick: () => this.copyMissing() }, "Use a copy"),
           h("button", { type: "button", class: "h3d-quiet", onclick: () => { this.missing = null; this.render(); } }, "Skip"))));
     }
+    const shut = this.videos.filter((v) => v.blocked), places = new Set(shut.map((v) => v.folder)).size;
+    if (shut.length) kids.push(h("div", { class: "h3d-note", role: "alert" },
+      h("p", {}, `H3Depth may not use ${shut[0].folder} yet${places > 1 ? `, and ${plural(places - 1, "more folder")}` : ""}. Allow it once, and it is remembered.`),
+      h("div", {}, h("button", { type: "button", class: "h3d-main", disabled: !!this.busy, onclick: () => this.letIn({ start: shut[0].path }) }, "Allow the folder"))));
     if (this.errors.length) kids.push(h("p", { class: "h3d-bad", role: "alert" }, this.errors.slice(0, 4).join("\n")
       + (this.errors.length > 4 ? `\nand ${this.errors.length - 4} more` : "")));
     const failed = runs.get(this.sel);
@@ -1690,6 +1761,16 @@ app.registerExtension({
     });
   },
   nodeCreated(node) {
+    if (node.comfyClass === "H3LoadVideo" || node.comfyClass === "H3LoadImage") {
+      const say = (severity, detail) => app.extensionManager?.toast?.add({ severity, summary: "H3Depth", detail, life: 8000 });
+      const b = node.addWidget("button", "Allow a folder", null, async () => {
+        say("info", WINDOW);
+        try { const f = await allow({ start: String(node.widgets.find((w) => w.name === "path_override")?.value || "") }); if (f) say("success", `H3Depth may use ${f}`); }
+        catch (e) { say("error", e.message); }
+      }, { serialize: false });
+      b.serialize = false;
+      b.tooltip = "For path_override: H3Depth only reads files in ComfyUI's folders and in folders you allow";
+    }
     if (node.comfyClass !== TYPE) return;
     for (const w of node.widgets) {          // shown by the panel instead
       w.hidden = true;

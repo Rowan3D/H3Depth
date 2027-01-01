@@ -1,8 +1,9 @@
 """What the app may read, open and talk to.
 
-The app works with videos anywhere on this computer, so its web routes only answer a browser on the same computer
-(own_browser), names from a workflow stay inside ComfyUI's own folders (comfy_file), full paths are checked before they are
-touched (local_path), folders are opened in the file manager only, and downloads stay on the sites they are meant for."""
+Files are only read and saved in ComfyUI's own folders and in folders the user has allowed (folders.py). The web routes only
+answer a browser on the same computer (own_browser), names from a workflow stay inside ComfyUI's own folders (comfy_file),
+network addresses are refused (local_path), folders are opened in the file manager only, and downloads stay on the sites they
+are meant for."""
 from __future__ import annotations
 
 import ipaddress
@@ -14,8 +15,13 @@ import urllib.request
 
 import folder_paths
 
-# ffmpeg input option: a video file can name other addresses to load; only files on this computer are read
-FILES_ONLY = ["-protocol_whitelist", "file,pipe"]
+# ffmpeg input options: a video file can name addresses to load, so only files are read. And a playlist (HLS, DASH, concat) can
+# name other files, whatever its own name ends in, so only formats that hold their own picture and sound are read.
+FORMATS = ("mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpegts,mpeg,mpegvideo,asf,flv,live_flv,gif,apng,jpegxl_anim,image2,"
+           + ",".join(f"{x}_pipe" for x in ("bmp", "dds", "dpx", "exr", "gif", "hdr", "j2k", "jpeg", "jpegxl", "pam", "pbm", "pcx", "pfm", "pgm",
+                                            "png", "ppm", "psd", "qoi", "sgi", "tiff", "webp")))
+FILES_ONLY = ["-protocol_whitelist", "file,pipe", "-format_whitelist", FORMATS]
+AV_ONLY = {"protocol_whitelist": "file", "format_whitelist": FORMATS}   # the same for PyAV
 # a proxy or tunnel on this computer makes everyone look local, but says so with one of these
 FORWARDED = ("Forwarded", "Via", "X-Forwarded-For", "X-Forwarded-Host", "X-Real-IP", "CF-Connecting-IP", "True-Client-IP",
              "Tailscale-User-Login")
@@ -51,12 +57,6 @@ def comfy_file(name: str) -> str:
     if not any(inside(p, r) for r in roots):
         raise ValueError(f"Not in ComfyUI's folders: {name}")
     return p
-
-
-def any_path(p: str) -> str:
-    """what a user or a workflow gives: a full path, or a name in ComfyUI's folders"""
-    p = str(p).strip().strip('"').strip()
-    return local_path(p) if os.path.isabs(p) or p.startswith(("\\\\", "//")) else comfy_file(p)
 
 
 def show_folder(p: str) -> None:

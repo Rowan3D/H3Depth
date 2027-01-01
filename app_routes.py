@@ -1,8 +1,12 @@
-"""Web routes for the H3Depth panel (web/h3depth.js). They read file names on this computer, so they only answer a
-browser running on the same computer, and only to ComfyUI's own page there (safety.own_browser).
+"""Web routes for the H3Depth panel (web/h3depth.js). They only answer a browser running on the same computer, and only
+ComfyUI's own page there (safety.own_browser). Every path is checked first (folders.check): only ComfyUI's input, output
+and temp folders and the folders the user has allowed are listed, read or saved in.
 
   POST /h3depth/resolve   {paths}                 videos of the given files / folders, with size and length
   GET  /h3depth/browse    ?path=                  sub-folders and videos of one folder, for the file browser
+  POST /h3depth/allow     {start}                 opens the system's folder window: what is picked there is allowed
+  GET  /h3depth/allowed?path=                     is this folder allowed
+  POST /h3depth/forget    {path}                  take a folder off that list again
   POST /h3depth/locate    {items, recent}         where dropped files / folders are on disk (a browser only tells names)
   PUT  /h3depth/upload    ?name=                  copy a dropped file that could not be found into ComfyUI's input folder
   GET  /h3depth/thumb     ?path=&t=&eye=1         a small still, at t seconds; eye: one eye of a side by side 3D video
@@ -37,7 +41,7 @@ from aiohttp import web
 import folder_paths
 from server import PromptServer
 
-from . import images, safety, video_io
+from . import folders, images, safety, video_io
 from .app_node import OWN_OUTPUT, _view_item, folder_videos, is_media, is_video, natural, out_dir
 
 LOG = logging.getLogger("h3_depth")
@@ -94,13 +98,13 @@ def _describe(p):
 @_local
 async def resolve(request):
     paths = (await request.json())["paths"]
-    files, errors, seen = [], [], set()
+    files, errors, seen, blocked = [], [], set(), []
     for p in paths:
         p = str(p).strip().strip('"')
         if not p:
             continue
         try:
-            p = safety.any_path(p)
+            p = folders.any_path(p)
             if os.path.isdir(p):
                 got = await asyncio.to_thread(folder_videos, p)
                 if not got:
@@ -112,6 +116,12 @@ async def resolve(request):
             else:
                 got = []
                 errors.append(f"Not found: {p}")
+        except folders.NotAllowed:                                      # stays in the list, to be allowed there
+            got = []
+            if os.path.normcase(p) not in seen:
+                seen.add(os.path.normcase(p))
+                blocked.append({"path": p, "name": os.path.basename(p) or p, "folder": os.path.dirname(p), "blocked": True,
+                                "error": "Folder not allowed yet"})
         except OSError as e:
             got = []
             errors.append(f"{p}: {e.strerror}")
@@ -127,7 +137,7 @@ async def resolve(request):
     async def one(f):
         async with _SEM:
             return await asyncio.to_thread(_describe, f)
-    return web.json_response({"videos": await asyncio.gather(*(one(f) for f in files)), "errors": errors})
+    return web.json_response({"videos": [*await asyncio.gather(*(one(f) for f in files)), *blocked], "errors": errors})
 
 
 def folder_ext():
@@ -135,30 +145,13 @@ def folder_ext():
     return VIDEO_EXT
 
 
-def _known():
-    """the user's usual folders, for shortcuts and for finding dropped files"""
-    h = os.path.expanduser("~")
-    out = []
-    for name in ("Videos", "Movies", "Desktop", "Downloads", "Documents", "Pictures"):
-        for base in (h, os.path.join(h, "OneDrive")):
-            p = os.path.join(base, name)
-            if os.path.isdir(p):
-                out.append((name, p))
-                break
-    return out
-
-
 def _browse(path):
-    places = [{"name": n, "path": p} for n, p in _known() if n in ("Videos", "Movies", "Pictures", "Desktop", "Downloads")]
-    places.append({"name": "ComfyUI input", "path": os.path.abspath(folder_paths.get_input_directory())})
-    if sys.platform == "win32":
-        places += [{"name": f"{d}: drive", "path": f"{d}:\\"} for d in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" if os.path.exists(f"{d}:\\")]
-    else:
-        places.append({"name": "/", "path": "/"})
-    path = safety.local_path(path) if path.strip() else places[0]["path"]
+    places = [{"name": os.path.basename(p) or p, "path": p, "mine": True} for p in folders.allowed()]
+    places += [{"name": f"ComfyUI {n}", "path": p} for n, p in zip(("input", "output"), folders.own())]
+    path = folders.check(path) if path.strip() else next((x["path"] for x in places if os.path.isdir(x["path"])), places[-1]["path"])
     if os.path.isfile(path):
         path = os.path.dirname(path)
-    folders, videos = [], []
+    subs, videos = [], []
     with os.scandir(path) as it:
         for e in it:
             try:
@@ -166,14 +159,14 @@ def _browse(path):
                     continue
                 if e.is_dir():
                     if not (sys.platform == "win32" and e.stat(follow_symlinks=False).st_file_attributes & 0x2):  # hidden
-                        folders.append({"name": e.name, "path": os.path.join(path, e.name)})
-                elif is_media(e.name):
+                        subs.append({"name": e.name, "path": os.path.join(path, e.name)})
+                elif is_media(e.name) and folders.stays(e):
                     videos.append({"name": e.name, "still": not is_video(e.name), "path": os.path.join(path, e.name), "size": e.stat().st_size})
             except OSError:
                 continue
     parent = os.path.dirname(path)
-    return {"path": path, "parent": parent if parent != path else None, "places": places,
-            "folders": sorted(folders, key=lambda x: natural(x["name"])),
+    return {"path": path, "parent": parent if parent != path and folders.ok(parent) else None, "places": places,
+            "folders": sorted(subs, key=lambda x: natural(x["name"])),
             "videos": sorted(videos, key=lambda x: natural(x["name"]))}
 
 
@@ -181,6 +174,34 @@ def _browse(path):
 @_local
 async def browse(request):
     return web.json_response(await asyncio.to_thread(_browse, request.query.get("path", "")))
+
+
+@routes.post("/h3depth/allow")
+@_local
+async def allow(request):
+    b = await request.json()
+    start = str(b.get("start") or "")
+    if not start and b.get("dropped"):                                  # most likely the folder the file was dropped from
+        start = next(iter(await asyncio.to_thread(_explorer_folders)), "")
+    try:
+        start = safety.local_path(start) if start else ""
+        start = start if os.path.isdir(start) else os.path.dirname(start)
+    except ValueError:
+        start = ""
+    return web.json_response({"folder": await asyncio.to_thread(folders.allow, start)})
+
+
+@routes.get("/h3depth/allowed")
+@_local
+async def is_allowed(request):
+    return web.json_response({"ok": folders.ok(safety.local_path(request.query["path"]))})
+
+
+@routes.post("/h3depth/forget")
+@_local
+async def forget(request):
+    folders.forget((await request.json())["path"])
+    return web.json_response({})
 
 
 def _explorer_folders():
@@ -218,23 +239,29 @@ def _same(path, item):
         return False
 
 
-def _locate(items, recent, explorer=None, known=None, budget=4.0):
+def _locate(items, recent, explorer=None, budget=4.0):
+    """looks in allowed folders only"""
     found = {}
-    near = [p for p in (explorer if explorer is not None else _explorer_folders())] + \
-           [p for p in recent if isinstance(p, str) and not p.replace("/", "\\").startswith("\\\\") and os.path.isdir(p)]
-    known = known if known is not None else [p for _, p in _known()] + [os.path.abspath(folder_paths.get_input_directory())]
+
+    def may(p):
+        try:
+            return os.path.isdir(folders.check(p))
+        except ValueError:
+            return False
+    near = [p for p in [*(explorer if explorer is not None else _explorer_folders()), *recent] if may(p)]
+    known = [p for p in [*folders.allowed(), folders.own()[0]] if os.path.isdir(p)]
 
     def check(d, last=False):
         for i, it in enumerate(items):
             name = str(it.get("name", ""))
             if i in found or not name or name in (".", "..") or any(c in name for c in "/\\:"):
                 continue
-            if _same(os.path.join(d, name), it):
+            if folders.ok(os.path.join(d, name)) and _same(os.path.join(d, name), it):
                 found[i] = os.path.normpath(os.path.join(d, name))
         return len(found) == len(items)
 
     for d in near + known:
-        if check(d) or (os.path.dirname(d) != d and check(os.path.dirname(d)) if d in near else False):
+        if check(d) or (d in near and may(os.path.dirname(d)) and check(os.path.dirname(d))):
             return found
     end = time.monotonic() + budget                                     # then a short look below the usual folders
     level = [(d, 0) for d in dict.fromkeys(near + known)]
@@ -295,13 +322,13 @@ async def upload(request):
 EYES = re.compile(r"(?:^|[^a-z0-9])(?:RLF|LRF)(?=[^a-z0-9]|$)", re.I)
 
 
-def _saved(folders, budget=4.0, most=2000):
+def _saved(where, budget=4.0, most=2000):
     """3D videos and pictures, told by their names, in these folders and the ones below: (items, was anything left out)"""
     items, seen, end = [], set(), time.monotonic() + budget
-    level = [(os.path.abspath(d), 0) for d in folders]
+    level = [(os.path.abspath(d), 0) for d in where]
     while level:
         d, depth = level.pop(0)
-        if os.path.normcase(d) in seen:
+        if os.path.normcase(d) in seen or not folders.ok(d):
             continue
         seen.add(os.path.normcase(d))
         try:
@@ -313,7 +340,7 @@ def _saved(folders, budget=4.0, most=2000):
                         if e.is_dir(follow_symlinks=False):
                             if depth < 3:
                                 level.append((e.path, depth + 1))
-                        elif EYES.search(os.path.splitext(e.name)[0]) and (e.name.lower().endswith(folder_ext()) or images.is_image(e.name)):
+                        elif EYES.search(os.path.splitext(e.name)[0]) and (e.name.lower().endswith(folder_ext()) or images.is_image(e.name)) and folders.stays(e):
                             items.append({"path": e.path, "name": e.name, "mtime": e.stat().st_mtime})
                     except OSError:
                         continue
@@ -333,16 +360,16 @@ _LISTED: set = set()                                                    # folder
 async def saved(request):
     b = await request.json()
     if b.get("folder"):
-        folders = [safety.local_path(b["folder"])]
-        if not os.path.isdir(folders[0]):
-            raise ValueError(f"Folder not found: {folders[0]}")
+        where = [folders.check(b["folder"])]
+        if not os.path.isdir(where[0]):
+            raise ValueError(f"Folder not found: {where[0]}")
     elif b["save_to"] == "next to the video":
-        folders = [safety.local_path(p) for p in b.get("videos", [])[:50]]
+        where = [p for p in map(safety.local_path, b.get("videos", [])[:50]) if folders.ok(p)]
     else:
-        folders = [out_dir("", b["save_to"], b["output_folder"], b["custom_folder"])]
-    _LISTED.update(os.path.normcase(d) for d in folders)
-    items, more = await asyncio.to_thread(_saved, folders)
-    return web.json_response({"folders": folders, "items": items, "more": more})
+        where = [out_dir("", b["save_to"], b["output_folder"], b["custom_folder"])]
+    _LISTED.update(os.path.normcase(d) for d in where)
+    items, more = await asyncio.to_thread(_saved, where)
+    return web.json_response({"folders": where, "items": items, "more": more})
 
 
 def _thumb(p, t=None, eye=False):
@@ -366,7 +393,7 @@ def _thumb(p, t=None, eye=False):
 @routes.get("/h3depth/thumb")
 @_local
 async def thumb(request):
-    p = safety.local_path(request.query["path"])
+    p = folders.check(request.query["path"])
     if not (p.lower().endswith(folder_ext()) or images.is_image(p)) or not os.path.isfile(p):
         return web.Response(status=404)
     t = max(0.0, float(request.query["t"])) if "t" in request.query else None
@@ -377,7 +404,7 @@ async def thumb(request):
 
 
 def _video(path):
-    p = safety.local_path(path)
+    p = folders.check(path)
     if not (p.lower().endswith(folder_ext()) or images.is_image(p)) or not os.path.isfile(p):
         raise ValueError(f"Not found: {p}")
     return p
@@ -486,7 +513,7 @@ _SWAPS: dict = {}
 async def swap(request):
     from . import export3d
     b = await request.json()
-    p = safety.local_path(b["path"])
+    p = folders.check(b["path"])
     export3d.swapped_name(p)                                            # only our own 3D videos
     if not os.path.isfile(p):
         raise ValueError(f"Not found: {p}")
@@ -511,7 +538,7 @@ async def swap(request):
 @routes.post("/h3depth/open")
 @_local
 async def open_folder(request):
-    p = safety.local_path((await request.json())["path"])
+    p = folders.check((await request.json())["path"])
     if not os.path.isdir(p):
         raise ValueError(f"Folder not found: {p}")
     if not (safety.inside(p, folder_paths.get_output_directory()) or os.path.normcase(p) in _LISTED

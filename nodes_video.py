@@ -30,7 +30,7 @@ import torch
 import comfy.utils
 import folder_paths
 
-from . import export3d, images, long_video, safety, video_io
+from . import export3d, folders, images, long_video, safety, video_io
 from .auto3d import CLIP_FILE, MODES, SOD_FILE, STABILITY, model_path
 from .fast_decoder import load_vae, why_not
 
@@ -340,8 +340,8 @@ class H3LoadVideo:
                            "tooltip": "24: frames are resampled to 24 fps like the training clips; the exports are "
                                       "24 fps. source: every frame, at the video's own rate."}),
         }, "optional": {
-            "path_override": ("STRING", {"default": "", "tooltip": "A full path to a video anywhere (instead of the "
-                                                                   "input folder)."}),
+            "path_override": ("STRING", {"default": "", "tooltip": "A full path to a video (instead of the input "
+                                                                   "folder), in a folder you have allowed."}),
         }}
 
     RETURN_TYPES = ("H3_VIDEO", "AUDIO")
@@ -356,8 +356,8 @@ class H3LoadVideo:
     @staticmethod
     def _path(video, path_override=""):
         if path_override and path_override.strip():
-            return safety.local_path(path_override)
-        return safety.comfy_file(video)
+            return folders.check(path_override)
+        return folders.any_path(video)
 
     @staticmethod
     def _timecode(t, is_end=False):
@@ -448,8 +448,8 @@ class H3LoadImage:
         d = folder_paths.get_input_directory()
         files = sorted(f for f in os.listdir(d) if os.path.isfile(os.path.join(d, f)) and images.is_image(f))
         return {"required": {"image": (files, {"image_upload": True})},
-                "optional": {"path_override": ("STRING", {"default": "", "tooltip": "A full path to a picture anywhere (instead of "
-                                                                                    "the input folder)."})}}
+                "optional": {"path_override": ("STRING", {"default": "", "tooltip": "A full path to a picture (instead of the input "
+                                                                                    "folder), in a folder you have allowed."})}}
 
     RETURN_TYPES = ("H3_VIDEO",)
     RETURN_NAMES = ("video",)

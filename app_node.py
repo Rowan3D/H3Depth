@@ -20,7 +20,7 @@ from collections import OrderedDict
 import comfy.model_management as mm
 import folder_paths
 
-from . import export3d, images, safety, video_io
+from . import export3d, folders, images, safety, video_io
 from .auto3d import CLIP_FILE, MODES, SOD_FILE, STABILITY, model_path
 from .long_video import processing_size
 from .nodes_video import (CACHED_CAPTION, RELEASE_HEADS, RELEASE_LORAS, VIDEO_EXT, H3DepthModelLoader, H3LoadVideo,
@@ -53,7 +53,7 @@ def folder_videos(folder: str) -> list[str]:
     """the videos directly in a folder, in natural order (clip2 before clip10), without our own outputs. A folder without videos
     stands for its pictures: next to videos, pictures are mostly covers and stills of them"""
     with os.scandir(folder) as it:
-        names = [e.name for e in it if e.is_file() and is_media(e.name)]
+        names = [e.name for e in it if e.is_file() and is_media(e.name) and folders.stays(e)]
     names = [n for n in names if is_video(n)] or names
     return [os.path.join(folder, n) for n in sorted(names, key=natural)]
 
@@ -70,7 +70,7 @@ def expand(source: str) -> list[tuple]:
         p = p.strip().strip('"').strip()
         if not p:
             continue
-        p = safety.any_path(p)
+        p = folders.any_path(p)
         if os.path.isdir(p):
             files = folder_videos(p)
             if not files:
@@ -91,17 +91,17 @@ def expand(source: str) -> list[tuple]:
 
 def out_dir(video: str, save_to: str, output_folder: str, custom_folder: str) -> str:
     if save_to == "next to the video":
-        return os.path.dirname(os.path.abspath(video))
+        return folders.check(os.path.dirname(os.path.abspath(video)))
     if save_to == "another folder":
         d = custom_folder.strip().strip('"').strip()
         if not os.path.isabs(d):
             raise ValueError("Pick a folder to save in, such as D:\\Depth")
-        return safety.local_path(d)
+        return folders.check(d)
     root = os.path.abspath(folder_paths.get_output_directory())
     d = os.path.abspath(os.path.join(root, output_folder.strip().strip("/\\") or "H3_depth"))
     if os.path.splitdrive(root)[0].lower() != os.path.splitdrive(d)[0].lower() or os.path.commonpath([root, d]) != root:
         raise ValueError("output_folder must be inside ComfyUI's output folder")
-    return d
+    return folders.check(d)
 
 
 def _writable(d: str) -> None:
@@ -294,7 +294,7 @@ class H3DepthApp:
         adv = {"advanced": True}
         return {"required": {
             "source": ("STRING", {"default": "", "multiline": True, "dynamicPrompts": False,
-                                  "tooltip": "Videos, one full path per line. A folder means every video in it. To "
+                                  "tooltip": "Videos, one full path per line, in ComfyUI's folders or folders you have allowed. A folder means every video in it. To "
                                              "use part of one video: path, tab, start, tab, end."}),
             "start_time": ("STRING", {"default": "0:00", "tooltip": "Where to start in each video: m:ss or seconds."}),
             "end_time": ("STRING", {"default": "end", "tooltip": "Where to stop: m:ss, seconds, or 'end'."}),
@@ -320,7 +320,7 @@ class H3DepthApp:
                                       "tooltip": "Which depth sits on the screen: 0 = far, 1 = near."}),
             "save_to": (SAVE_TO, {"default": SAVE_TO[0]}),
             "output_folder": ("STRING", {"default": "H3_depth", "tooltip": "Folder inside ComfyUI's output folder."}),
-            "custom_folder": ("STRING", {"default": "", "tooltip": "Full path, for 'another folder'."}),
+            "custom_folder": ("STRING", {"default": "", "tooltip": "Full path of a folder you have allowed, for 'another folder'."}),
             "frame_rate": (["source", "24 (as trained)"], {"default": "source", **adv}),
             "audio": ("BOOLEAN", {"default": True, "tooltip": "Copy the video's sound into the results.", **adv}),
             "invert": ("BOOLEAN", {"default": False, "tooltip": "Near = dark in the depth files.", **adv}),

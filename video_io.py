@@ -26,7 +26,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .safety import FILES_ONLY
+from .safety import AV_ONLY, FILES_ONLY
 
 NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 
@@ -138,7 +138,7 @@ def _probe(path: str, _mtime: int, _size: int) -> dict:
                     "pix_fmt": vs.get("pix_fmt", ""), "stream": int(vs["index"]), "vcodec": vs.get("codec_name", ""),
                     "acodec": au.get("codec_name", "") if au else ""}
     import av  # fallback without ffprobe
-    with av.open(path, options={"protocol_whitelist": "file"}) as c:
+    with av.open(path, options=dict(AV_ONLY)) as c:
         vs = next((v for v in c.streams.video if not int(v.disposition) & 0x400), None)
         if vs is None:
             raise ValueError(f"{os.path.basename(path)} has no video stream")
@@ -269,7 +269,7 @@ class Sound(Mapping):
         if self._got is None:
             import av
             import torch
-            with av.open(self.path) as c:
+            with av.open(self.path, options=dict(AV_ONLY)) as c:
                 a = c.streams.audio[0].codec_context
                 rate, ch = a.sample_rate or 48000, min(2, a.channels or 2)
             cmd = [ffmpeg(), "-v", "error", "-nostdin", *(["-ss", f"{self.start:.6f}"] if self.start > 0 else []),
